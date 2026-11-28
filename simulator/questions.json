@@ -1,0 +1,16 @@
+[
+  {"id":"capital","prompt":"Qual é a capital do Brasil?","options":["Rio de Janeiro","São Paulo","Brasília","Salvador"],"correct":"Brasília"},
+  {"id":"matematica","prompt":"Quanto é 7 × 6?","options":["42","36","48","56"],"correct":"42"},
+  {"id":"matematica2","prompt":"Quanto é 7 × 8?","options":["42","36","48","56"],"correct":"56"},
+  {"id":"quimica","prompt":"Qual é o símbolo químico do ouro?","options":["Ag","Au","Fe","Cu"],"correct":"Au"},
+  {"id":"oceano","prompt":"Qual é o maior oceano da Terra em extensão?","options":["Índico","Atlântico","Ártico","Pacífico"],"correct":"Pacífico"},
+  {"id":"astronomia","prompt":"Qual planeta do Sistema Solar é conhecido como Planeta Vermelho?","options":["Mercúrio","Júpiter","Marte","Saturno"],"correct":"Marte","multiline":true},
+  {"id":"ingles","prompt":"Which word is the opposite of early?","options":["Soon","Late","Fast","First"],"correct":"Late"},
+  {"id":"duplicada","prompt":"Qual é a capital do Brasil?","options":["Brasília","Salvador","São Paulo","Rio de Janeiro"],"correct":"Brasília"},
+  {"id":"baixa","prompt":"Qual é o menor número primo?","options":["0","1","2","3"],"correct":"2","confidence":0.55},
+  {"id":"atrasada","prompt":"Qual destes animais é um mamífero?","options":["Sapo","Cobra","Tubarão","Baleia"],"correct":"Baleia","delay":0.9},
+  {"id":"manual","prompt":"Qual é o plural de papel?","options":["Papéis","Papelões","Papeles","Papel"],"correct":"Papéis"},
+  {"id":"foco","prompt":"Quantos lados tem um triângulo?","options":["Três","Quatro","Cinco","Seis"],"correct":"Três","delay":0.65},
+  {"id":"final","prompt":"Em que estado físico a água congela?","options":["Gasoso","Sólido","Líquido","Plasma"],"correct":"Sólido"},
+  {"id":"poucas","prompt":"O número zero é par ou ímpar?","options":["Ímpar","Par"],"correct":"Par"}
+]

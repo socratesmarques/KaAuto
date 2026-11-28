@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simulador local · KaAuto</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f0e8; color: #172825;
+           font: 16px system-ui, sans-serif; }
+    main { width: min(100% - 48px, 980px); margin: 40px auto; }
+    header, footer { display: flex; align-items: center; justify-content: space-between;
+                     flex-wrap: wrap; gap: 12px; }
+    header strong { font-size: 22px; } header span { color: #41564f; }
+    .board { margin: 28px 0 20px; padding: 27px; border-radius: 24px;
+             background: #fffdf8; border: 1px solid #e2dcd1; }
+    #prompt { min-height: 128px; margin: 0 0 22px; display: grid; place-items: center;
+              text-align: center; font-size: clamp(24px, 4vw, 43px); line-height: 1.15; }
+    #tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .option { min-height: 90px; padding: 8px; border: 0; border-radius: 12px;
+              color: #fff; font: 700 clamp(20px, 3vw, 33px) system-ui, sans-serif; cursor: pointer; }
+    .option:nth-child(1) { background: #226656; } .option:nth-child(2) { background: #303d77; }
+    .option:nth-child(3) { background: #893f51; } .option:nth-child(4) { background: #7b541c; }
+    .option:focus-visible { outline: 4px solid #182626; outline-offset: -7px; }
+    .option[hidden] { display: none; }
+    #feedback { min-height: 26px; color: #235749; font-weight: 650; }
+    footer button { background: #fdfaf4; color: #172825; padding: 9px 16px;
+                    border: 1px solid #b4bdb2; border-radius: 8px; font: inherit; cursor: pointer; }
+    footer nav { display: flex; gap: 8px; }
+  </style>
+</head>
+<body>
+<main>
+  <header><strong>Simulador KaAuto</strong><span id="counter"></span></header>
+  <section class="board" aria-label="Quiz">
+    <h1 id="prompt"></h1>
+    <div id="tiles">
+      <button class="option"></button><button class="option"></button>
+      <button class="option"></button><button class="option"></button>
+    </div>
+  </section>
+  <footer>
+    <output id="feedback" aria-live="polite"></output>
+    <nav aria-label="Navegação">
+      <button id="prev">Anterior</button>
+      <button id="blank">Limpar</button>
+      <button id="next">Próxima</button>
+    </nav>
+  </footer>
+</main>
+<script>
+(async () => {
+  const questions = await (await fetch("/questions.json")).json();
+  const prompt = document.querySelector("#prompt");
+  const options = Array.from(document.querySelectorAll(".option"));
+  const feedback = document.querySelector("#feedback");
+  const counter = document.querySelector("#counter");
+  let current = 0;
+  let active = false;
+  let shownAt = 0;
+  const clicks = [];
+  function show(id) {
+    current = questions.findIndex(q => q.id === id);
+    if (current === -1) throw Error("Pergunta desconhecida");
+    const question = questions[current];
+    active = true;
+    shownAt = performance.now();
+    prompt.textContent = question.prompt;
+    if (question.multiline) {
+      const split = question.prompt.indexOf("é conhecido");
+      prompt.replaceChildren();
+      const block = document.createElement("span");
+      block.append(question.prompt.slice(0, split).trim(), document.createElement("br"),
+                   question.prompt.slice(split));
+      prompt.append(block);
+    }
+    options.forEach((item, index) => {
+      item.hidden = index >= question.options.length;
+      item.textContent = question.options[index] ?? "";
+    });
+    feedback.value = "Aguardando resposta";
+    counter.textContent = `Questão ${current + 1} de ${questions.length}`;
+    return question;
+  }
+  function blank() {
+    active = false;
+    prompt.textContent = "";
+    options.forEach(item => { item.textContent = ""; });
+    feedback.value = "Intervalo entre perguntas";
+  }
+  options.forEach((item, index) => {
+    item.addEventListener("click", () => {
+      if (!active) return;
+      const question = questions[current];
+      const correct = question.options[index] === question.correct;
+      clicks.push({id: question.id, index, correct, ms: performance.now() - shownAt});
+      feedback.value = correct ? "Resposta correta" : "Resposta incorreta";
+    });
+  });
+  document.querySelector("#prev").onclick = () =>
+    show(questions[(current + questions.length - 1) % questions.length].id);
+  document.querySelector("#next").onclick = () =>
+    show(questions[(current + 1) % questions.length].id);
+  document.querySelector("#blank").onclick = blank;
+  window.sim = {show, blank, clicks, questions};
+  show(questions[0].id);
+})();
+</script>
+</body>
+</html>
