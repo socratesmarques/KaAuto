@@ -5,12 +5,13 @@ from PySide6.QtWidgets import QApplication
 from kaauto import ui
 from kaauto.discovery import LocatedQuiz
 from kaauto.domain import Layout, Rect
-from kaauto.solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL
+from kaauto.solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL, OLLAMA_MODEL, OLLAMA_URL
 
 
 def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_path):
     class Worker(QObject):
         location = Signal(object)
+        preview = Signal(object)
         reading = Signal(object)
         result = Signal(object)
         status = Signal(str)
@@ -52,4 +53,9 @@ def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_
     window._running(False)
     QTest.mouseClick(window.openai, Qt.MouseButton.LeftButton)
     assert (window.url.text(), window.model.text()) == (DEFAULT_URL, DEFAULT_MODEL)
+    window.key.setText("chave-de-teste")
+    QTest.mouseClick(window.ollama, Qt.MouseButton.LeftButton)
+    assert (window.url.text(), window.model.text()) == (OLLAMA_URL, OLLAMA_MODEL)
+    assert not window.key.text()
+    assert not window.key.isEnabled()
     window.close()

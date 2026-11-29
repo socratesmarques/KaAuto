@@ -32,8 +32,19 @@ from PySide6.QtWidgets import (
 
 from .discovery import LocatedQuiz
 from .domain import Question, Result, Settings
+from .overlay import QuizOverlay
 from .pipeline import Monitor
-from .solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL, DEMO_URL, is_demo_api, validate
+from .solver import (
+    DEFAULT_MODEL,
+    DEFAULT_URL,
+    DEMO_MODEL,
+    DEMO_URL,
+    OLLAMA_MODEL,
+    OLLAMA_URL,
+    is_demo_api,
+    is_ollama_api,
+    validate,
+)
 from .storage import Store
 
 STYLE = """
@@ -96,6 +107,7 @@ def panel() -> tuple[QFrame, QVBoxLayout]:
 
 class Worker(QThread):
     location = Signal(object)
+    preview = Signal(object)
     reading = Signal(object)
     result = Signal(object)
     status = Signal(str)
@@ -116,6 +128,7 @@ class Worker(QThread):
             self.result.emit,
             self.status.emit,
             self.location.emit,
+            self.preview.emit,
         )
 
     def run(self):
@@ -137,6 +150,7 @@ class MainWindow(QMainWindow):
         self.prefs = QSettings("KaAuto", "KaAuto")
         self.worker: Worker | None = None
         self.closing = False
+        self.overlay = QuizOverlay()
         self.setWindowTitle("KaAuto")
         self.resize(1120, 770)
         self.setMinimumSize(700, 560)
@@ -233,6 +247,10 @@ class MainWindow(QMainWindow):
         self.mode_note = label("Modo manual · exibe a sugestão", "muted")
         self.mode_note.setWordWrap(True)
         right.addWidget(self.mode_note)
+        self.overlay_box = QCheckBox("Mostrar overlay")
+        self.overlay_box.setChecked(self.prefs.value("overlay", True, type=bool))
+        self.overlay_box.toggled.connect(self._toggle_overlay)
+        right.addWidget(self.overlay_box)
 
         right.addWidget(label("Detecção de tela", "section"))
         self.detected_layout = label("", "muted")
@@ -240,6 +258,9 @@ class MainWindow(QMainWindow):
         right.addWidget(self.detected_layout)
 
         right.addWidget(label("Configuração da API", "section"))
+        self.ollama = QPushButton("Ollama local · grátis")
+        self.ollama.clicked.connect(self._ollama)
+        right.addWidget(self.ollama)
         presets = QHBoxLayout()
         self.openai = QPushButton("OpenAI")
         self.openai.clicked.connect(self._openai)
@@ -248,9 +269,9 @@ class MainWindow(QMainWindow):
         presets.addWidget(self.openai)
         presets.addWidget(self.demo)
         right.addLayout(presets)
-        self.url = QLineEdit(self.prefs.value("url", DEFAULT_URL, type=str))
+        self.url = QLineEdit(self.prefs.value("url", OLLAMA_URL, type=str))
         self.url.setAccessibleName("URL base da API")
-        self.model = QLineEdit(self.prefs.value("model", DEFAULT_MODEL, type=str))
+        self.model = QLineEdit(self.prefs.value("model", OLLAMA_MODEL, type=str))
         self.model.setAccessibleName("Modelo da API")
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
@@ -266,6 +287,12 @@ class MainWindow(QMainWindow):
         form.addRow("Chave", self.key)
         form.addRow("Conf. p/ clique", self.threshold)
         right.addLayout(form)
+        self.api_note = label("", "muted")
+        self.api_note.setWordWrap(True)
+        self.url.textChanged.connect(self._api_note)
+        self.model.textChanged.connect(self._api_note)
+        right.addWidget(self.api_note)
+        self._api_note()
         right.addStretch()
         row.addWidget(controls, 2)
         scroll.setWidget(content)
@@ -324,6 +351,7 @@ class MainWindow(QMainWindow):
             self.status.setText("Histórico local indisponível")
 
     def _show_location(self, location: LocatedQuiz | None):
+        self.overlay.set_location(location)
         if location is None:
             self.detected_layout.setText("Abra o quiz e deixe o enunciado e as opções visíveis.")
             return
@@ -331,10 +359,22 @@ class MainWindow(QMainWindow):
         source = "Kahoot" if location.source == "kahoot" else "Simulador"
         detail = f"{source} · Tela {location.screen_number} · {count} alternativas"
         if location.source == "kahoot" and is_demo_api(self.url.text(), self.model.text()):
-            detail += (
-                "\nAPI de teste ativa. Interrompa e selecione OpenAI ou configure outro provedor."
-            )
+            detail += "\nAPI de teste ativa. Interrompa e selecione Ollama local ou configure outro provedor."
         self.detected_layout.setText(detail)
+
+    def _api_note(self):
+        local = is_ollama_api(self.url.text().strip())
+        self.api_note.setText(f"No terminal, execute ollama pull {self.model.text().strip()}")
+        self.api_note.setVisible(local)
+        self.key.setPlaceholderText(
+            "Sem chave no Ollama local" if local else "Chave de API desta sessão"
+        )
+        self.key.setEnabled(self.worker is None and not local)
+
+    def _ollama(self):
+        self.key.clear()
+        self.url.setText(OLLAMA_URL)
+        self.model.setText(OLLAMA_MODEL)
 
     def _openai(self):
         if self.url.text().strip().rstrip("/") != DEFAULT_URL:
@@ -359,10 +399,14 @@ class MainWindow(QMainWindow):
             else:
                 self.worker.auto.clear()
 
+    def _toggle_overlay(self, checked):
+        self.prefs.setValue("overlay", checked)
+        self.overlay.set_enabled(checked and self.worker is not None and self.stop_btn.isEnabled())
+
     def _start(self):
         url = self.url.text().strip().rstrip("/")
         key = self.key.text().strip()
-        if not key and not is_demo_api(url, self.model.text().strip()):
+        if not key and not is_ollama_api(url) and not is_demo_api(url, self.model.text().strip()):
             key = os.environ.get("KAAUTO_API_KEY", "")
             if not key and url == DEFAULT_URL:
                 key = os.environ.get("OPENAI_API_KEY", "")
@@ -379,6 +423,7 @@ class MainWindow(QMainWindow):
         self._show_location(None)
         self.worker = Worker(settings, self.data_dir, self.auto_box.isChecked(), self)
         self.worker.location.connect(self._show_location)
+        self.worker.preview.connect(self.overlay.show_result)
         self.worker.reading.connect(self._show_question)
         self.worker.result.connect(self._show_result)
         self.worker.status.connect(self.status.setText)
@@ -390,19 +435,22 @@ class MainWindow(QMainWindow):
     def _running(self, running):
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
+        self.overlay.set_enabled(running and self.overlay_box.isChecked())
         for widget in (
             self.url,
             self.model,
-            self.key,
             self.threshold,
+            self.ollama,
             self.openai,
             self.demo,
         ):
             widget.setEnabled(not running)
+        self.key.setEnabled(not running and not is_ollama_api(self.url.text().strip()))
 
     def _stop(self):
         if self.worker:
             self.worker.stop.set()
+            self.overlay.set_enabled(False)
             self.stop_btn.setEnabled(False)
             self.status.setText("Interrompendo…")
 
@@ -417,6 +465,7 @@ class MainWindow(QMainWindow):
             self.close()
 
     def _show_question(self, question: Question):
+        self.overlay.read(question)
         self.prompt.setText(question.prompt or "Aguardando uma pergunta")
         for index, item in enumerate(self.options):
             item.setVisible(index < len(question.options))
@@ -438,6 +487,7 @@ class MainWindow(QMainWindow):
     def _show_result(self, result: Result):
         from datetime import datetime
 
+        self.overlay.show_result(result)
         answer = result.answer
         text = None
         if answer and answer.index is not None:
@@ -484,4 +534,5 @@ class MainWindow(QMainWindow):
             self._stop()
             event.ignore()
         else:
+            self.overlay.close()
             event.accept()

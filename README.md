@@ -1,6 +1,6 @@
 # KaAuto
 
-Aplicativo desktop em Python para ler e responder a perguntas de escolha única em quizzes próprios, de teste ou autorizados. O KaAuto encontra o quiz na tela, lê o enunciado e as alternativas e mostra uma sugestão. O modo automático é opcional.
+Aplicativo desktop em Python para ler e responder a perguntas de escolha única em quizzes próprios, de teste ou autorizados. O KaAuto encontra o quiz na tela, lê o enunciado e as alternativas e mostra uma sugestão no aplicativo e no overlay. O modo de clique automático é opcional.
 
 ## Instalação no Windows
 
@@ -24,21 +24,33 @@ py -3.12 -m venv .venv
 
 No Linux com sessão gráfica X11, execute `./iniciar.sh` com Python 3.12 e suporte a `venv`. O backend de captura e o clique precisam de uma sessão gráfica interativa. A automação foi implementada para Windows e Linux/X11 na tela principal. Em Wayland, a captura global e a automação podem estar indisponíveis.
 
-## Configuração da API
+## IA local gratuita com Ollama
 
-- **URL base** é `https://api.openai.com/v1` por padrão. O provedor precisa aceitar `POST /chat/completions` e `response_format` com `json_object`.
-- **Modelo** é `gpt-4o-mini` por padrão. Use o identificador disponibilizado pelo seu provedor.
-- **Chave** pode ser inserida no campo da sessão ou fornecida por `KAAUTO_API_KEY`. A configuração padrão da OpenAI aceita também `OPENAI_API_KEY`. O aplicativo não grava a chave nas preferências, no SQLite ou nos logs. A URL base é validada e exige HTTPS para servidores externos.
-- **Conf. p/ clique** define o limite para o modo automático. A porcentagem exibida é a menor entre a confiança do OCR e a estimativa informada pelo modelo. Ela não é uma probabilidade calibrada de acerto.
+1. Instale o Ollama para Windows e abra-o para iniciar a API local. [Download do Ollama](https://ollama.com/download/windows)
+2. No PowerShell, baixe o modelo escolhido para o KaAuto.
 
-O provedor recebe o enunciado e as alternativas transcritos. As imagens ficam no aplicativo. O uso de um provedor externo está sujeito à conta e à cobrança desse provedor.
+   ```powershell
+   ollama pull qwen3:4b
+   ```
+
+3. No KaAuto, selecione **Ollama local · grátis** e clique em **Iniciar**. O KaAuto usa a API em `http://127.0.0.1:11434/api` com o modelo `qwen3:4b` e dispensa conta, chave e cota de API. O download do modelo ocupa aproximadamente 2,5 GB. [Modelo no Ollama](https://ollama.com/library/qwen3:4b)
+
+O KaAuto aquece o modelo ao iniciar o monitoramento e pede ao Ollama que o mantenha em memória por 15 minutos após a última consulta. Depois do download do modelo e dos arquivos de OCR, o enunciado e as opções são processados no computador. Para uma opção mais leve, execute `ollama pull qwen2.5:1.5b` e informe `qwen2.5:1.5b` em **Modelo**. Esse modelo ocupa cerca de 986 MB. A velocidade varia com CPU, GPU e tamanho do modelo. [Modelo mais leve](https://ollama.com/library/qwen2.5:1.5b)
+
+## Outros provedores
+
+- **OpenAI** preenche a URL `https://api.openai.com/v1` e o modelo `gpt-4o-mini`. Para outro provedor compatível, configure a URL base e o identificador do modelo. Ele precisa aceitar `POST /chat/completions` e `response_format` com `json_object`.
+- **Chave** pode ser inserida no campo da sessão ou fornecida por `KAAUTO_API_KEY`. A configuração padrão da OpenAI aceita também `OPENAI_API_KEY`. O aplicativo guarda a chave apenas durante a sessão. Servidores externos exigem HTTPS.
+
+Ao selecionar um provedor externo, ele recebe o enunciado e as alternativas transcritos. As imagens ficam no aplicativo.
 
 ## Uso
 
 1. Abra a tela do participante do Kahoot no navegador do computador. Deixe o enunciado e todas as alternativas visíveis.
-2. No KaAuto, selecione **OpenAI** e insira a chave ou configure outro provedor compatível. Clique em **Iniciar**. O KaAuto identifica a tela, o enunciado e a quantidade de alternativas automaticamente. Você pode manter o navegador e o KaAuto lado a lado. A leitura funciona com o quiz visível, inclusive enquanto a janela do KaAuto está em foco.
+2. Selecione **Ollama local · grátis**, **OpenAI** ou outro provedor configurado e clique em **Iniciar**. O KaAuto identifica a tela, o enunciado e a quantidade de alternativas automaticamente. Você pode manter o navegador e o KaAuto lado a lado. A leitura funciona com o quiz visível, inclusive enquanto a janela do KaAuto está em foco.
 3. Use a sugestão no modo manual ou marque **Clicar automaticamente** para enviar a resposta na tela principal. O clique exige que o navegador do quiz esteja em foco. Para interromper a automação, desmarque a opção, clique em **Interromper** ou leve o cursor ao canto da tela antes do próximo clique.
-4. A aba **Monitor** mostra o texto reconhecido, a sugestão e a latência. A aba **Histórico** guarda as respostas e suas origens mesmo depois de fechar o aplicativo.
+4. **Mostrar overlay** abre um painel flutuante fora do enunciado e dos botões. O painel mostra as alternativas lidas e destaca a resposta sugerida. Ele deixa o mouse passar até a janela abaixo e se atualiza a cada pergunta. Quando há pouco espaço na tela, usa uma versão compacta. Desmarque a opção para ocultar o painel.
+5. A aba **Monitor** mostra a latência e a aba **Histórico** guarda as respostas e suas origens. **Conf. p/ clique** define o limite do modo automático. O percentual usa o menor valor entre a confiança do OCR e a estimativa do modelo. Um modelo pode estimar confiança alta e ainda errar.
 
 O detector reconhece o layout textual do participante com painel claro de enunciado e 2 a 6 botões coloridos, incluindo verdadeiro ou falso. Mover a janela ou mudar a quantidade de alternativas inicia uma nova detecção. Se mais de um quiz estiver visível, o KaAuto dá preferência ao navegador em foco. Quando há ambiguidade ou uma janela cobre o enunciado ou as alternativas, o KaAuto aguarda uma tela de pergunta clara. Perguntas que dependem de imagens, vídeos ou áudio exigem julgamento humano.
 
@@ -54,7 +66,7 @@ Em um terminal separado, inicie o quiz e a API de teste:
 .\.venv\Scripts\python.exe -m simulator
 ```
 
-No Linux, use `.venv/bin/python -m simulator`. Abra **http://127.0.0.1:8765** no navegador. No KaAuto, clique em **Simulador local** e em **Iniciar**. A opção preenche a URL e o modelo de teste. Se o KaAuto encontrar o Kahoot enquanto essa configuração estiver ativa, ele mostra o texto e avisa que precisa de um provedor compatível para responder. A API local compara o OCR com um gabarito fixo. A página inclui perguntas com duas, quatro e seis alternativas, respostas reordenadas, uma resposta de baixa confiança e uma resposta atrasada.
+No Linux, use `.venv/bin/python -m simulator`. Abra **http://127.0.0.1:8765** no navegador. No KaAuto, clique em **Simulador local** e em **Iniciar**. A opção preenche a URL e o modelo de teste. Se o KaAuto encontrar o Kahoot enquanto essa configuração estiver ativa, ele mostra o texto e avisa que precisa do Ollama ou de outro provedor compatível para responder. A API local compara o OCR com um gabarito fixo. A página inclui perguntas com duas, quatro e seis alternativas, respostas reordenadas, uma resposta de baixa confiança e uma resposta atrasada.
 
 ## Testes automatizados
 
@@ -84,15 +96,15 @@ CPU AMD EPYC 9V74 com cota de 2 vCPUs, modelos OCR já baixados e API simulada e
 
 | Cenário | Amostras | Página até o clique |
 | --- | ---: | ---: |
-| Pergunta nova com consulta à API local | 10 | Mediana 239,4 ms, intervalo 207,5–317,7 ms |
-| Repetição com cache textual após rearranjo ou deslocamento | 2 | Mediana 214,6 ms, intervalo 202,6–226,5 ms |
-| Repetição com os mesmos pixels, pulando o OCR | 1 | 81,6 ms |
+| Pergunta nova com consulta à API local | 10 | Mediana 296,1 ms, intervalo 228,9–461,9 ms |
+| Repetição com cache textual após rearranjo ou deslocamento | 2 | Mediana 192,5 ms, intervalo 189,1–195,8 ms |
+| Repetição com os mesmos pixels, pulando o OCR | 1 | 65,9 ms |
 
 Nas perguntas novas com clique, as medianas por etapa foram **0,36 ms** de captura,
-**0,85 ms** de detecção no quadro estável, **29,38 ms** de estabilização,
-**156,67 ms** de OCR, **0,85 ms** de cache, **3,26 ms** de API local e
-**30,24 ms** de verificação e clique. A estabilização se sobrepõe à captura e à detecção.
-O total medido pelo aplicativo teve mediana de **226,40 ms**.
+**0,79 ms** de detecção no quadro estável, **29,63 ms** de estabilização,
+**198,57 ms** de OCR, **0,86 ms** de cache, **1,96 ms** de API local e
+**24,96 ms** de verificação e clique. A estabilização se sobrepõe à captura e à detecção.
+O total medido pelo aplicativo teve mediana de **278,79 ms**.
 
 O teste conferiu **15 transcrições e sugestões** com o gabarito e registrou
 **13 cliques corretos**. Também verificou a troca de layout durante o monitoramento
@@ -107,3 +119,22 @@ configuração da API de teste, exibiu a sugestão com uma API local compatível
 clicou após o navegador ganhar foco. A geometria de desktop foi testada
 com escalas de 100%, 125% e 150% em imagens sintéticas. O backend Win32 foi
 testado com chamadas simuladas.
+
+### Medição da IA local e do overlay
+
+Ollama 0.40.19, Linux, CPU com cota de 2 vCPUs. As medições abaixo usam as 15
+perguntas do simulador como entrada direta para a API, com os modelos já carregados.
+Elas incluem a geração da resposta e excluem a captura da tela e o OCR.
+
+| Modelo local | Acertos nesta amostra | Mediana por consulta |
+| --- | ---: | ---: |
+| Qwen3 4B | 15 de 15 | 2,86 s |
+| Qwen2.5 1.5B | 13 de 15 | 1,02 s |
+
+Em um teste com a interface, o KaAuto pré-carregou o Qwen3 4B em 3,66 s e exibiu
+duas respostas corretas no overlay após a leitura da tela. As duas consultas
+levaram 5,54 s e 3,08 s. No teste lado a lado, o painel ficou fora do enunciado e
+das opções, deixou o mouse passar para o Chromium, atualizou a opção destacada e
+sumiu ao desligar o overlay ou interromper o monitoramento. O overlay e a
+integração com o Ollama foram executados em Linux/X11. O teste em Windows fica
+por confirmar.

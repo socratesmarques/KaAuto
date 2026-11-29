@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -13,7 +13,7 @@ from mss import MSS
 
 from .clicks import Clicker, focus_backend
 from .discovery import LocatedQuiz, QuizSource, ScreenLocator, close_layout, panel_frame
-from .domain import Answer, Question, Result, Settings, Timing
+from .domain import Answer, Question, Result, Settings, Timing, normalized
 from .solver import Solver, SolverError, is_demo_api
 from .storage import Store
 from .vision import (
@@ -61,17 +61,20 @@ class Monitor:
         on_result: Callable[[Result], None],
         on_status: Callable[[str], None],
         on_location: Callable[[LocatedQuiz | None], None] = lambda location: None,
+        on_preview: Callable[[Result | None], None] = lambda result: None,
     ):
         self.settings, self.data_dir = settings, data_dir
         self.stop, self.auto = stop, auto
         self.demo_api = is_demo_api(settings.url, settings.model)
         self.on_read, self.on_result, self.on_status = on_read, on_result, on_status
         self.on_location = on_location
+        self.on_preview = on_preview
         self.location: LocatedQuiz | None = None
         self.vision: Vision | None = None
         self.next_scan = 0.0
         self.view = ViewState()
         self.last_identity: tuple[QuizSource, str] | None = None
+        self.last_result: Result | None = None
         self.attempts = 0
         self.retry_at = 0.0
 
@@ -79,29 +82,33 @@ class Monitor:
         self.on_status("Carregando modelos OCR…")
         with ExitStack() as stack:
             executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-            loop = asyncio.get_running_loop()
-            ocr = await loop.run_in_executor(executor, OCR, self.data_dir / "models")
-            if self.stop.is_set():
-                return
-            capture = stack.enter_context(MSS())
-            try:
-                focus = focus_backend()
-            except Exception:  # noqa: BLE001 - capture can run without the platform focus backend
-                focus = None
-            if focus is not None:
-                stack.callback(focus.close)
-            locator = ScreenLocator(capture, focus)
-            try:
-                clicker = Clicker(focus, locator.accepts_title) if focus else None
-            except Exception:  # noqa: BLE001 - allow manual mode if OS input is unavailable
-                clicker = None
-            store = Store(self.data_dir / "kaauto.sqlite3")
-            stack.callback(store.close)
             solver = Solver(self.settings)
+            warmup = asyncio.create_task(solver.warm_up()) if solver.ollama else None
             try:
+                loop = asyncio.get_running_loop()
+                ocr = await loop.run_in_executor(executor, OCR, self.data_dir / "models")
+                if self.stop.is_set():
+                    return
+                capture = stack.enter_context(MSS())
+                try:
+                    focus = focus_backend()
+                except Exception:  # noqa: BLE001 - capture can run without the platform focus backend
+                    focus = None
+                if focus is not None:
+                    stack.callback(focus.close)
+                locator = ScreenLocator(capture, focus)
+                try:
+                    clicker = Clicker(focus, locator.accepts_title) if focus else None
+                except Exception:  # noqa: BLE001 - allow manual mode if OS input is unavailable
+                    clicker = None
+                store = Store(self.data_dir / "kaauto.sqlite3")
+                stack.callback(store.close)
                 self.on_status(SEARCHING)
                 await self._watch(locator, ocr, executor, store, solver, clicker)
             finally:
+                if warmup is not None:
+                    warmup.cancel()
+                    await asyncio.gather(warmup, return_exceptions=True)
                 await solver.close()
 
     def _sample(self, locator: ScreenLocator, tick: float) -> Sample | None:
@@ -168,6 +175,7 @@ class Monitor:
                     await asyncio.sleep(0.03)
                     continue
                 if self.view.observe(sample.signature, tick):
+                    self.on_preview(None)
                     self.attempts = 0
                     self.retry_at = 0
                     if solve is not None and not solve.done():
@@ -191,7 +199,7 @@ class Monitor:
                             )
                         elif readout.blank:
                             if detected - self.view.since >= BLANK_RESET:
-                                self.last_identity = None
+                                self.last_identity = self.last_result = None
                                 self.on_read(question)
                                 self.attempts = 3
                                 self.on_status("Aguardando uma pergunta")
@@ -262,7 +270,14 @@ class Monitor:
         clicker: Clicker | None,
     ) -> asyncio.Task | None:
         self.attempts = 3
-        if (self.location.source, question.identity) == self.last_identity:
+        if (self.location.source, question.identity) == self.last_identity and self.last_result:
+            previous = self.last_result
+            answer = previous.answer
+            if answer is not None and answer.index is not None:
+                text = normalized(previous.question.options[answer.index])
+                options = tuple(map(normalized, question.options))
+                answer = replace(answer, index=options.index(text))
+            self.on_preview(replace(previous, question=question, answer=answer))
             self.on_status("Pergunta já processada")
             return None
         self.on_read(question)
@@ -313,6 +328,7 @@ class Monitor:
         timing.total = (perf_counter() - self.view.since) * 1000
         self.last_identity = (self.location.source, question.identity)
         result = Result(question, answer, timing, status, clicked)
+        self.last_result = result
         self.on_result(result)
         store.save(self.settings.namespace, result, obs.fingerprint)
         self.on_status(status)

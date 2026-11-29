@@ -83,3 +83,47 @@ def test_invalid_answers_are_rejected(content, monkeypatch):
 def test_api_error_does_not_render_response_body(monkeypatch):
     with pytest.raises(SolverError, match=r"^API retornou HTTP 401\.$"):
         solve(response("body with private diagnostics", status=401), monkeypatch)
+
+
+def test_ollama_native_api_uses_schema_and_no_bearer_key(monkeypatch):
+    from kaauto.solver import OLLAMA_MODEL, OLLAMA_URL
+
+    async def run():
+        solver = Solver(Settings(OLLAMA_URL, OLLAMA_MODEL, "unexpected-key"))
+        reply = httpx.Response(
+            200,
+            request=httpx.Request("POST", OLLAMA_URL + "/chat"),
+            json={"message": {"content": '{"alternativa":"6","confianca":0.91}'}},
+        )
+        post = AsyncMock(return_value=reply)
+        monkeypatch.setattr(solver.client, "post", post)
+        try:
+            assert "authorization" not in solver.client.headers
+            await solver.warm_up()
+            assert post.call_args.args == (OLLAMA_URL + "/generate",)
+            assert await solver.answer(QUESTION) == Answer(1, 0.91)
+            assert post.call_args.args == (OLLAMA_URL + "/chat",)
+            body = post.call_args.kwargs["json"]
+            assert not body["stream"]
+            assert body["format"]["properties"]["alternativa"]["enum"] == [None, "4", "6"]
+            assert body["keep_alive"] == "15m"
+        finally:
+            await solver.close()
+
+    asyncio.run(run())
+
+
+def test_missing_ollama_model_has_actionable_error(monkeypatch):
+    from kaauto.solver import OLLAMA_MODEL, OLLAMA_URL
+
+    async def run():
+        solver = Solver(Settings(OLLAMA_URL, OLLAMA_MODEL, ""))
+        reply = httpx.Response(404, request=httpx.Request("POST", OLLAMA_URL + "/chat"))
+        monkeypatch.setattr(solver.client, "post", AsyncMock(return_value=reply))
+        try:
+            with pytest.raises(SolverError, match="ollama pull"):
+                await solver.answer(QUESTION)
+        finally:
+            await solver.close()
+
+    asyncio.run(run())
