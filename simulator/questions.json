@@ -12,5 +12,6 @@
   {"id":"manual","prompt":"Qual é o plural de papel?","options":["Papéis","Papelões","Papeles","Papel"],"correct":"Papéis"},
   {"id":"foco","prompt":"Quantos lados tem um triângulo?","options":["Três","Quatro","Cinco","Seis"],"correct":"Três","delay":0.65},
   {"id":"final","prompt":"Em que estado físico a água congela?","options":["Gasoso","Sólido","Líquido","Plasma"],"correct":"Sólido"},
-  {"id":"poucas","prompt":"O número zero é par ou ímpar?","options":["Ímpar","Par"],"correct":"Par"}
+  {"id":"poucas","prompt":"O número zero é par ou ímpar?","options":["Ímpar","Par"],"correct":"Par"},
+  {"id":"seis","prompt":"Qual destes planetas fica mais perto do Sol?","options":["Terra","Marte","Vênus","Saturno","Júpiter","Mercúrio"],"correct":"Mercúrio"}
 ]

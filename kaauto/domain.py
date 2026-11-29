@@ -56,10 +56,12 @@ class Layout:
 
     def __post_init__(self) -> None:
         if not 2 <= len(self.options) <= 6:
-            raise ValueError("Selecione de duas a seis alternativas.")
+            raise ValueError("O quiz precisa ter de duas a seis alternativas.")
         for index, rect in enumerate(self.tiles):
             if rect.width < 30 or rect.height < 20 or not self.monitor.contains(rect):
-                raise ValueError("Selecione um retângulo maior dentro da tela.")
+                raise ValueError(
+                    "A área de leitura precisa ter tamanho suficiente e ficar dentro da tela."
+                )
             if any(rect.intersects(other) for other in self.tiles[:index]):
                 raise ValueError("As regiões de leitura precisam ficar separadas.")
 

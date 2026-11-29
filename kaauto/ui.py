@@ -1,19 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import sqlite3
-from dataclasses import asdict
 from pathlib import Path
 from threading import Event
 
-from mss import MSS, ScreenShotError
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QCloseEvent, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -34,13 +30,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .calibration import Calibration
-from .clicks import foreground
-from .domain import Layout, Question, Rect, Result, Settings
+from .discovery import LocatedQuiz
+from .domain import Question, Result, Settings
 from .pipeline import Monitor
 from .solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL, DEMO_URL, validate
 from .storage import Store
-from .vision import monitors
 
 STYLE = """
 QWidget { background: #111817; color: #e9f2ed; font-size: 13px; }
@@ -101,27 +95,27 @@ def panel() -> tuple[QFrame, QVBoxLayout]:
 
 
 class Worker(QThread):
+    location = Signal(object)
     reading = Signal(object)
     result = Signal(object)
     status = Signal(str)
     fault = Signal(str)
 
-    def __init__(self, layout, settings, data_dir, auto, target_window, parent):
+    def __init__(self, settings, data_dir, auto, parent):
         super().__init__(parent)
         self.stop = Event()
         self.auto = Event()
         if auto:
             self.auto.set()
         self.monitor = Monitor(
-            layout,
             settings,
             data_dir,
             self.stop,
             self.auto,
-            target_window,
             self.reading.emit,
             self.result.emit,
             self.status.emit,
+            self.location.emit,
         )
 
     def run(self):
@@ -143,8 +137,6 @@ class MainWindow(QMainWindow):
         self.prefs = QSettings("KaAuto", "KaAuto")
         self.worker: Worker | None = None
         self.closing = False
-        self.layout_profile = self._load_layout()
-        self.target_window: int | None = None
         self.setWindowTitle("KaAuto")
         self.resize(1120, 770)
         self.setMinimumSize(700, 560)
@@ -152,8 +144,7 @@ class MainWindow(QMainWindow):
         self.setFont(QFont("Segoe UI", 10))
         self._build()
         self._load_history()
-        self._refresh_monitors()
-        self._profile_text()
+        self._show_location(None)
         self._running(False)
 
     def _build(self):
@@ -191,7 +182,7 @@ class MainWindow(QMainWindow):
         for number in range(6):
             choice = label(f"{chr(65 + number)}   —", "choice")
             choice.setWordWrap(True)
-            choice.setVisible(number < 4)
+            choice.hide()
             left.addWidget(choice)
             self.options.append(choice)
 
@@ -243,23 +234,10 @@ class MainWindow(QMainWindow):
         self.mode_note.setWordWrap(True)
         right.addWidget(self.mode_note)
 
-        right.addWidget(label("Região de captura", "section"))
-        capture_form = QFormLayout()
-        self.screen_box = QComboBox()
-        self.screen_box.currentIndexChanged.connect(self._profile_text)
-        self.count = QSpinBox()
-        self.count.setRange(2, 6)
-        self.count.setValue(len(self.layout_profile.options) if self.layout_profile else 4)
-        self.count.valueChanged.connect(self._profile_text)
-        capture_form.addRow("Tela", self.screen_box)
-        capture_form.addRow("Alternativas", self.count)
-        right.addLayout(capture_form)
-        self.select = QPushButton("Selecionar regiões")
-        self.select.clicked.connect(self._select)
-        right.addWidget(self.select)
-        self.profile_status = label("", "muted")
-        self.profile_status.setWordWrap(True)
-        right.addWidget(self.profile_status)
+        right.addWidget(label("Detecção de tela", "section"))
+        self.detected_layout = label("", "muted")
+        self.detected_layout.setWordWrap(True)
+        right.addWidget(self.detected_layout)
 
         right.addWidget(label("Configuração da API", "section"))
         self.url = QLineEdit(self.prefs.value("url", DEFAULT_URL, type=str))
@@ -340,91 +318,26 @@ class MainWindow(QMainWindow):
         except (sqlite3.Error, OSError):
             self.status.setText("Histórico local indisponível")
 
-    def _load_layout(self):
-        try:
-            data = json.loads(self.prefs.value("layout", "", type=str))
-            return Layout(
-                Rect(**data["prompt"]),
-                tuple(Rect(**rect) for rect in data["options"]),
-                Rect(**data["monitor"]),
-            )
-        except (KeyError, TypeError, ValueError):
-            return None
-
-    def _refresh_monitors(self):
-        try:
-            with MSS() as capture:
-                screens = monitors(capture)
-                if not screens:
-                    raise RuntimeError("Nenhuma tela encontrada")
-        except (ScreenShotError, OSError, RuntimeError):
-            self.status.setText("Captura de tela indisponível")
+    def _show_location(self, location: LocatedQuiz | None):
+        if location is None:
+            self.detected_layout.setText("Abra o quiz e deixe o enunciado e as opções visíveis.")
             return
-        for index, rect in enumerate(screens, 1):
-            self.screen_box.addItem(f"{index} · {rect.width} × {rect.height}", rect)
-            if self.layout_profile and self.layout_profile.monitor == rect:
-                self.screen_box.setCurrentIndex(index - 1)
-
-    def _profile_text(self):
-        if not hasattr(self, "profile_status"):
-            return
-        layout = self.layout_profile
-        if (
-            layout
-            and layout.monitor == self.screen_box.currentData()
-            and len(layout.options) == self.count.value()
-        ):
-            self.profile_status.setText(
-                f"Enunciado e {len(layout.options)} alternativas selecionados"
-            )
-        else:
-            self.profile_status.setText("Marque o enunciado e cada alternativa.")
-
-    def _select(self):
-        monitor = self.screen_box.currentData()
-        if monitor is None:
-            return
-        self.hide()
-        QTimer.singleShot(300, lambda: self._calibrate(monitor))
-
-    def _calibrate(self, monitor):
-        target = self._visible_window()
-        try:
-            image = Calibration.screenshot(monitor)
-        except (ScreenShotError, OSError, RuntimeError):
-            self.show()
-            QMessageBox.warning(self, "Captura", "Não foi possível capturar a tela selecionada.")
-            return
-        if self._visible_window() != target:
-            target = None
-        dialog = Calibration(image, monitor, self.count.value(), self)
-        if dialog.exec() and dialog.result_layout:
-            self.layout_profile = dialog.result_layout
-            self.target_window = target
-            self.prefs.setValue("layout", json.dumps(asdict(self.layout_profile)))
-            self._profile_text()
-            self._toggle_auto(self.auto_box.isChecked())
-        self.show()
-
-    @staticmethod
-    def _visible_window() -> int | None:
-        try:
-            return foreground()
-        except Exception:  # noqa: BLE001 - calibration still works without focus detection
-            return None
+        count = len(location.layout.options)
+        self.detected_layout.setText(
+            f"Tela {location.screen_number} · {count} alternativas detectadas"
+        )
 
     def _demo(self):
         self.url.setText(DEMO_URL)
         self.model.setText(DEMO_MODEL)
         self.key.clear()
 
-    def _auto_hint(self) -> str:
-        if self.target_window is None:
-            return "Modo automático · selecione as regiões com o quiz aberto"
-        return "Modo automático · mantenha a janela selecionada em foco"
-
     def _toggle_auto(self, checked):
-        self.mode_note.setText(self._auto_hint() if checked else "Modo manual · exibe a sugestão")
+        self.mode_note.setText(
+            "Modo automático · mantenha o quiz em foco na tela principal"
+            if checked
+            else "Modo manual · exibe a sugestão"
+        )
         if self.worker:
             if checked:
                 self.worker.auto.set()
@@ -432,16 +345,6 @@ class MainWindow(QMainWindow):
                 self.worker.auto.clear()
 
     def _start(self):
-        layout = self.layout_profile
-        if (
-            layout is None
-            or layout.monitor != self.screen_box.currentData()
-            or len(layout.options) != self.count.value()
-        ):
-            QMessageBox.information(
-                self, "Região de captura", "Selecione as regiões atuais do quiz."
-            )
-            return
         url = self.url.text().strip().rstrip("/")
         key = self.key.text().strip()
         if not key and url != DEMO_URL:
@@ -457,10 +360,10 @@ class MainWindow(QMainWindow):
         self.prefs.setValue("url", settings.url)
         self.prefs.setValue("model", settings.model)
         self.prefs.setValue("confidence", self.threshold.value())
-        self._show_question(Question("", ("",) * len(layout.options), 0))
-        self.worker = Worker(
-            layout, settings, self.data_dir, self.auto_box.isChecked(), self.target_window, self
-        )
+        self._show_question(Question("", (), 0))
+        self._show_location(None)
+        self.worker = Worker(settings, self.data_dir, self.auto_box.isChecked(), self)
+        self.worker.location.connect(self._show_location)
         self.worker.reading.connect(self._show_question)
         self.worker.result.connect(self._show_result)
         self.worker.status.connect(self.status.setText)
@@ -472,10 +375,7 @@ class MainWindow(QMainWindow):
     def _running(self, running):
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
-        self.select.setEnabled(not running and self.screen_box.count() > 0)
         for widget in (
-            self.screen_box,
-            self.count,
             self.url,
             self.model,
             self.key,
@@ -494,6 +394,7 @@ class MainWindow(QMainWindow):
         worker, self.worker = self.worker, None
         if worker.stop.is_set():
             self.status.setText("Monitoramento parado")
+            self._show_location(None)
         worker.deleteLater()
         self._running(False)
         if self.closing:

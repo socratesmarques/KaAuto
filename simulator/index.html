@@ -15,12 +15,13 @@
     .board { margin: 28px 0 20px; padding: 27px; border-radius: 24px;
              background: #fffdf8; border: 1px solid #e2dcd1; }
     #prompt { min-height: 128px; margin: 0 0 22px; display: grid; place-items: center;
-              text-align: center; font-size: clamp(24px, 4vw, 43px); line-height: 1.15; }
+              text-align: center; background: #e8e4ed; border-radius: 13px; font-size: clamp(24px, 4vw, 43px); line-height: 1.15; }
     #tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .option { min-height: 90px; padding: 8px; border: 0; border-radius: 12px;
               color: #fff; font: 700 clamp(20px, 3vw, 33px) system-ui, sans-serif; cursor: pointer; }
     .option:nth-child(1) { background: #226656; } .option:nth-child(2) { background: #303d77; }
     .option:nth-child(3) { background: #893f51; } .option:nth-child(4) { background: #7b541c; }
+    .option:nth-child(5) { background: #633d87; } .option:nth-child(6) { background: #215c84; }
     .option:focus-visible { outline: 4px solid #182626; outline-offset: -7px; }
     .option[hidden] { display: none; }
     #feedback { min-height: 26px; color: #235749; font-weight: 650; }
@@ -37,6 +38,7 @@
     <div id="tiles">
       <button class="option"></button><button class="option"></button>
       <button class="option"></button><button class="option"></button>
+      <button class="option" hidden></button><button class="option" hidden></button>
     </div>
   </section>
   <footer>

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -9,12 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from time import perf_counter
+from urllib.parse import urlsplit
 
 from mss import MSS
 
-from .clicks import Clicker
-from .domain import Answer, Layout, Question, Result, Settings, Timing
-from .solver import Solver, SolverError
+from .clicks import Clicker, focus_backend
+from .discovery import LocatedQuiz, ScreenLocator, close_layout, panel_frame
+from .domain import Answer, Question, Result, Settings, Timing
+from .solver import DEMO_MODEL, Solver, SolverError, is_loopback
 from .storage import Store
 from .vision import (
     OCR,
@@ -24,12 +25,12 @@ from .vision import (
     ViewState,
     Vision,
     capture_screen,
-    monitors,
     same_view,
 )
 
 MIN_OCR = 0.62
 BLANK_RESET = 0.35
+SEARCHING = "Esperando o quiz na janela em foco"
 
 
 @dataclass
@@ -41,23 +42,33 @@ class Observation:
     fingerprint: str
 
 
+@dataclass(frozen=True)
+class Sample:
+    frame: Image
+    signature: Signature
+    capture_ms: float
+    detect_ms: float
+
+
 class Monitor:
     def __init__(
         self,
-        layout: Layout,
         settings: Settings,
         data_dir: Path,
         stop: Event,
         auto: Event,
-        target_window: int | None,
         on_read: Callable[[Question], None],
         on_result: Callable[[Result], None],
         on_status: Callable[[str], None],
+        on_location: Callable[[LocatedQuiz | None], None] = lambda location: None,
     ):
-        self.layout, self.settings, self.data_dir = layout, settings, data_dir
-        self.stop, self.auto, self.target_window = stop, auto, target_window
+        self.settings, self.data_dir = settings, data_dir
+        self.stop, self.auto = stop, auto
         self.on_read, self.on_result, self.on_status = on_read, on_result, on_status
-        self.vision = Vision(layout)
+        self.on_location = on_location
+        self.location: LocatedQuiz | None = None
+        self.vision: Vision | None = None
+        self.next_scan = 0.0
         self.view = ViewState()
         self.last_identity: str | None = None
         self.attempts = 0
@@ -72,38 +83,72 @@ class Monitor:
             if self.stop.is_set():
                 return
             capture = stack.enter_context(MSS())
-            screens = monitors(capture)
-            if self.layout.monitor not in screens:
-                raise ValueError("A configuração de tela mudou. Refazer a seleção.")
+            try:
+                focus = focus_backend()
+            except Exception:  # noqa: BLE001 - capture can run without the platform focus backend
+                focus = None
+            if focus is not None:
+                stack.callback(focus.close)
+            simulator = self.settings.model == DEMO_MODEL and is_loopback(
+                urlsplit(self.settings.url).hostname
+            )
+            locator = ScreenLocator(capture, focus, simulator)
+            try:
+                clicker = Clicker(focus, locator.accepts_title) if focus else None
+            except Exception:  # noqa: BLE001 - allow manual mode if OS input is unavailable
+                clicker = None
             store = Store(self.data_dir / "kaauto.sqlite3")
             stack.callback(store.close)
-            clicker = self._clicker(capture)
-            if clicker is not None:
-                stack.callback(clicker.close)
             solver = Solver(self.settings)
             try:
-                self.on_status("Monitorando a região selecionada")
-                await self._watch(capture, ocr, executor, store, solver, clicker)
+                self.on_status(SEARCHING)
+                await self._watch(locator, ocr, executor, store, solver, clicker)
             finally:
                 await solver.close()
 
-    def _clicker(self, capture: MSS) -> Clicker | None:
-        primary = capture.primary_monitor
-        if not primary or any(
-            self.layout.monitor.as_mss()[name] != primary[name]
-            for name in ("left", "top", "width", "height")
+    def _sample(self, locator: ScreenLocator, tick: float) -> Sample | None:
+        vision = self.vision
+        capture_ms = 0.0
+        if vision is not None and tick < self.next_scan:
+            frame = capture_screen(locator.capture, vision.bounds)
+            capture_ms = (perf_counter() - tick) * 1000
+            signature = vision.signature(frame)
+            if self.view.baseline is None or same_view(self.view.baseline, signature):
+                return Sample(
+                    frame, signature, capture_ms, (perf_counter() - tick) * 1000 - capture_ms
+                )
+        elif vision is None and tick < self.next_scan:
+            return None
+
+        scan, survey_ms = locator.scan(self.location)
+        capture_ms += survey_ms
+        self.next_scan = perf_counter() + (0.20 if scan else 0.085)
+        if scan is None:
+            if self.location is not None:
+                self.location = self.vision = None
+                self.view = ViewState(epoch=self.view.epoch + 1)
+                self.on_location(None)
+                self.on_status(SEARCHING)
+            return None
+
+        location = scan.location
+        if (
+            self.location is None
+            or self.location.window != location.window
+            or not close_layout(self.location.layout, location.layout)
         ):
-            return None
-        if self.target_window is None or sys.platform not in ("win32", "linux"):
-            return None
-        try:
-            return Clicker(self.layout, self.target_window)
-        except Exception:  # noqa: BLE001 - optional OS input backend
-            return None
+            self.location = location
+            self.vision = Vision(location.layout)
+            self.view = ViewState(epoch=self.view.epoch + 1)
+            self.on_location(location)
+            self.on_status("Quiz detectado")
+        frame = panel_frame(scan.frame, self.location.layout)
+        signature = self.vision.signature(frame)
+        return Sample(frame, signature, capture_ms, (perf_counter() - tick) * 1000 - capture_ms)
 
     async def _watch(
         self,
-        capture: MSS,
+        locator: ScreenLocator,
         ocr: OCR,
         executor: ThreadPoolExecutor,
         store: Store,
@@ -117,16 +162,17 @@ class Monitor:
         try:
             while not self.stop.is_set():
                 tick = perf_counter()
-                frame = capture_screen(capture, self.vision.bounds)
-                captured = perf_counter()
-                signature = self.vision.signature(frame)
-                if self.view.observe(signature, tick):
+                sample = self._sample(locator, tick)
+                if sample is None:
+                    if solve is not None and not solve.done():
+                        solve.cancel()
+                    await asyncio.sleep(0.03)
+                    continue
+                if self.view.observe(sample.signature, tick):
                     self.attempts = 0
                     self.retry_at = 0
                     if solve is not None and not solve.done():
                         solve.cancel()
-                    if self.view.epoch > 1:
-                        self.on_status("Verificando alteração na região…")
                 detected = perf_counter()
 
                 if solve is not None and solve.done():
@@ -142,7 +188,7 @@ class Monitor:
                         question = readout.question
                         if question.valid and question.ocr_confidence >= MIN_OCR:
                             solve = self._schedule(
-                                observation, question, capture, store, solver, clicker
+                                observation, question, locator, store, solver, clicker
                             )
                         elif readout.blank:
                             if detected - self.view.since >= BLANK_RESET:
@@ -155,7 +201,7 @@ class Monitor:
                         else:
                             self.on_read(question)
                             self.retry_at = detected + 0.18
-                            self.on_status("Leitura incompleta. Confira as regiões marcadas.")
+                            self.on_status("Esperando o enunciado e as alternativas legíveis.")
 
                 if (
                     read is None
@@ -164,17 +210,24 @@ class Monitor:
                     and self.attempts < 3
                     and detected >= self.retry_at
                 ):
-                    window = clicker.current_window() if clicker and self.auto.is_set() else None
-                    crops = self.vision.crops(frame)
+                    window = None
+                    if (
+                        self.location.layout.monitor == locator.primary
+                        and clicker
+                        and self.auto.is_set()
+                    ):
+                        clicker.bind(self.location.layout, self.location.window)
+                        window = clicker.current_window()
+                    crops = self.vision.crops(sample.frame)
                     start_cache = perf_counter()
                     fingerprint = self.vision.fingerprint(crops)
                     question = store.lookup_visual(self.settings.namespace, fingerprint)
                     observation = Observation(
                         self.view.epoch,
-                        signature,
+                        sample.signature,
                         Timing(
-                            capture=(captured - tick) * 1000,
-                            detect=(detected - captured) * 1000,
+                            capture=sample.capture_ms,
+                            detect=sample.detect_ms,
                             stabilize=(tick - self.view.since) * 1000,
                             cache=(perf_counter() - start_cache) * 1000,
                         ),
@@ -186,7 +239,7 @@ class Monitor:
                         self.attempts += 1
                     else:
                         solve = self._schedule(
-                            observation, question, capture, store, solver, clicker
+                            observation, question, locator, store, solver, clicker
                         )
                 delay = max(0.001, 1 / self.settings.fps - (perf_counter() - tick))
                 if read is not None:
@@ -204,7 +257,7 @@ class Monitor:
         self,
         observation: Observation,
         question: Question,
-        capture: MSS,
+        locator: ScreenLocator,
         store: Store,
         solver: Solver,
         clicker: Clicker | None,
@@ -215,7 +268,7 @@ class Monitor:
             return None
         self.on_read(question)
         return asyncio.create_task(
-            self._resolve(observation, question, capture, store, solver, clicker)
+            self._resolve(observation, question, locator, store, solver, clicker)
         )
 
     @staticmethod
@@ -228,7 +281,7 @@ class Monitor:
         self,
         obs: Observation,
         question: Question,
-        capture: MSS,
+        locator: ScreenLocator,
         store: Store,
         solver: Solver,
         clicker: Clicker | None,
@@ -253,7 +306,7 @@ class Monitor:
         if self.stop.is_set() or self.view.epoch != obs.epoch:
             return
         if answer is not None:
-            clicked, status = self._maybe_click(obs, question, answer, capture, clicker)
+            clicked, status = self._maybe_click(obs, question, answer, locator, clicker)
         timing.total = (perf_counter() - self.view.since) * 1000
         self.last_identity = question.identity
         result = Result(question, answer, timing, status, clicked)
@@ -266,7 +319,7 @@ class Monitor:
         obs: Observation,
         question: Question,
         answer: Answer,
-        capture: MSS,
+        locator: ScreenLocator,
         clicker: Clicker | None,
     ) -> tuple[bool, str]:
         if answer.index is None:
@@ -275,16 +328,18 @@ class Monitor:
             return False, "Modo manual"
         if min(question.ocr_confidence, answer.confidence) < self.settings.min_confidence:
             return False, "Confiança abaixo do limite para clicar"
-        if clicker is None:
-            return False, "Selecione as regiões com o quiz em foco na tela principal"
+        if clicker is None or self.location.layout.monitor != locator.primary:
+            return False, "Clique automático disponível na tela principal do Windows ou X11"
         if perf_counter() - self.view.since >= self.settings.max_age:
             return False, "O tempo máximo para clicar expirou"
 
         started = perf_counter()
 
         def still_safe() -> bool:
-            fresh = capture_screen(capture, self.vision.bounds)
-            return same_view(obs.signature, self.vision.signature(fresh), strict=True)
+            fresh = locator.confirm(self.location)
+            return fresh is not None and same_view(
+                obs.signature, self.vision.signature(fresh), strict=True
+            )
 
         def enabled() -> bool:
             return (

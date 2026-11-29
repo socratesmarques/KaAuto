@@ -1,32 +1,51 @@
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QObject, QSettings, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from kaauto.calibration import Calibration
-from kaauto.domain import Rect
+from kaauto import ui
+from kaauto.discovery import LocatedQuiz
+from kaauto.domain import Layout, Rect
+from kaauto.solver import DEMO_MODEL
 
 
-def test_calibration_maps_drag_to_physical_monitor_coordinates(monkeypatch):
+def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_path):
+    class Worker(QObject):
+        location = Signal(object)
+        reading = Signal(object)
+        result = Signal(object)
+        status = Signal(str)
+        fault = Signal(str)
+        finished = Signal()
+
+        def __init__(self, settings, data_dir, auto, parent):
+            super().__init__(parent)
+            assert not auto
+            assert settings.model == DEMO_MODEL
+            self.did_start = False
+
+        def start(self):
+            self.did_start = True
+
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(
+        ui,
+        "QSettings",
+        lambda *_: QSettings(str(tmp_path / "test.ini"), QSettings.Format.IniFormat),
+    )
+    monkeypatch.setattr(ui, "Worker", Worker)
     app = QApplication.instance() or QApplication([])
-    image = QImage(900, 600, QImage.Format.Format_RGB32)
-    image.fill(QColor("#ffffff"))
-    monitor = Rect(-900, 0, 900, 600)
-    dialog = Calibration(image, monitor, 2)
-    dialog.show()
+    window = ui.MainWindow(tmp_path)
+    window.show()
     app.processEvents()
-    area = dialog.canvas.image_area()
-    regions = [(0.15, 0.1, 0.7, 0.25), (0.15, 0.45, 0.4, 0.6), (0.55, 0.45, 0.8, 0.6)]
-    for x1, y1, x2, y2 in regions:
-        start = QPoint(area.x() + round(x1 * area.width()), area.y() + round(y1 * area.height()))
-        end = QPoint(area.x() + round(x2 * area.width()), area.y() + round(y2 * area.height()))
-        QTest.mousePress(dialog.canvas, Qt.MouseButton.LeftButton, pos=start)
-        QTest.mouseMove(dialog.canvas, end)
-        QTest.mouseRelease(dialog.canvas, Qt.MouseButton.LeftButton, pos=end)
-    assert dialog.save.isEnabled()
-    QTest.mouseClick(dialog.save, Qt.MouseButton.LeftButton)
-    assert dialog.result_layout is not None
-    assert abs(dialog.result_layout.prompt.left - (-765)) <= 2
-    assert abs(dialog.result_layout.prompt.top - 60) <= 2
-    assert len(dialog.result_layout.options) == 2
+    QTest.mouseClick(window.demo, Qt.MouseButton.LeftButton)
+    QTest.mouseClick(window.start_btn, Qt.MouseButton.LeftButton)
+    assert window.worker.did_start
+    layout = Layout(
+        Rect(100, 100, 600, 60),
+        (Rect(100, 174, 260, 65), Rect(385, 174, 260, 65)),
+        Rect(0, 0, 800, 600),
+    )
+    window.worker.location.emit(LocatedQuiz(layout, 2, 17))
+    assert window.detected_layout.text() == "Tela 2 · 2 alternativas detectadas"
+    window.worker = None
+    window.close()

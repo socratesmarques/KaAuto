@@ -17,8 +17,8 @@ from mss import MSS
 from playwright.sync_api import sync_playwright
 
 from kaauto.clicks import foreground
-from kaauto.domain import Layout, Rect, Result, Settings, normalized
-from kaauto.pipeline import Monitor
+from kaauto.domain import Rect, Result, Settings, normalized
+from kaauto.pipeline import SEARCHING, Monitor
 from kaauto.solver import DEMO_MODEL
 from kaauto.vision import monitors
 
@@ -104,27 +104,13 @@ def run(server: QuizServer, data: Path, chromium: str | None) -> dict:
                 arg=[screen.width, screen.height],
                 timeout=7000,
             )
-            boxes = [
-                page.locator(selector).bounding_box()
-                for selector in ["#prompt", *[f".option:nth-child({n})" for n in range(1, 5)]]
-            ]
-            rects = [
-                Rect(
-                    round(box["x"] + 5),
-                    round(box["y"] + 5),
-                    round(box["width"] - 10),
-                    round(box["height"] - 10),
-                )
-                for box in boxes
-            ]
-            layout = Layout(rects[0], tuple(rects[1:]), screen)
             page.evaluate("sim.blank()")
-            return exercise(page, server, data, layout, origin)
+            return exercise(page, server, data, screen, origin)
         finally:
             browser.close()
 
 
-def exercise(page, server: QuizServer, data: Path, layout: Layout, origin: str) -> dict:
+def exercise(page, server: QuizServer, data: Path, screen: Rect, origin: str) -> dict:
     inbox: deque[Result] = deque()
     reports: list[dict] = []
     faults: list[Exception] = []
@@ -137,18 +123,16 @@ def exercise(page, server: QuizServer, data: Path, layout: Layout, origin: str) 
 
     def status(text):
         statuses.append(text)
-        if text.startswith("Monitorando"):
+        if text == SEARCHING:
             ready.set()
 
     def worker():
         try:
             monitor = Monitor(
-                layout,
                 settings,
                 data,
                 stop,
                 auto,
-                target_window,
                 readings.append,
                 inbox.append,
                 status,
@@ -259,9 +243,16 @@ def exercise(page, server: QuizServer, data: Path, layout: Layout, origin: str) 
         pump(700)
         exact = try_question("final", source="Cache")
         assert exact.timing.ocr is None, "A repetição visual deve pular o OCR."
+        try_question("poucas")
+        try_question("seis")
+        page.evaluate("document.querySelector('main').style.transform='translate(64px, 90px)'")
+        try_question("capital", source="Cache")
         initial_ports = {row["port"] for row in server.requests[:8]}
         assert len(initial_ports) == 1, server.requests
-        assert len(page.evaluate("sim.clicks")) == 10
+        assert len(page.evaluate("sim.clicks")) == 13
+    except AssertionError:
+        print("Estado final:", list(statuses), "OCR:", list(readings), "HTTP:", server.requests)
+        raise
     finally:
         stop.set()
         thread.join(10)
@@ -283,7 +274,7 @@ def exercise(page, server: QuizServer, data: Path, layout: Layout, origin: str) 
     visual = [row for row in reports if row["source"] == "Cache" and row["steps"]["ocr"] is None]
     return {
         "summary": {
-            "resolution": layout.monitor.as_mss(),
+            "resolution": screen.as_mss(),
             "platform": os.name,
             "ocr_exact_and_correct_selection": f"{len(reports)}/{len(reports)}",
             "automatic_clicks": len(cold) + len(cached) + len(visual),

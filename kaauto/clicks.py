@@ -2,9 +2,16 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from .domain import Layout
+
+
+@dataclass(frozen=True)
+class ActiveWindow:
+    handle: int
+    title: str
 
 
 class WindowsFocus:
@@ -19,6 +26,15 @@ class WindowsFocus:
         self.user.WindowFromPoint.restype = wintypes.HWND
         self.user.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
         self.user.GetAncestor.restype = wintypes.HWND
+        self.user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        self.buffer = ctypes.create_unicode_buffer(512)
+
+    def active(self) -> ActiveWindow | None:
+        handle = self.user.GetForegroundWindow()
+        if not handle:
+            return None
+        size = self.user.GetWindowTextW(handle, self.buffer, len(self.buffer))
+        return ActiveWindow(handle, self.buffer.value if size else "")
 
     def window(self, points: tuple[tuple[int, int], ...]) -> int | None:
         active = self.user.GetForegroundWindow()
@@ -41,17 +57,37 @@ class X11Focus:
         self.root = self.display.screen().root
         self.viewable = X.IsViewable
         self.error = error.XError
+        self.net_name = self.display.intern_atom("_NET_WM_NAME")
+        self.utf8 = self.display.intern_atom("UTF8_STRING")
+
+    def _ancestry(self):
+        focus = self.display.get_input_focus().focus
+        while not isinstance(focus, int) and focus.id != self.root.id:
+            yield focus
+            focus = focus.query_tree().parent
+
+    def active(self) -> ActiveWindow | None:
+        try:
+            chain = list(self._ancestry())
+            if not chain:
+                return None
+            for window in reversed(chain):
+                prop = window.get_full_property(self.net_name, self.utf8)
+                title = prop.value if prop else window.get_wm_name()
+                if isinstance(title, bytes):
+                    title = title.decode("utf-8", errors="replace")
+                if isinstance(title, str) and title:
+                    return ActiveWindow(chain[-1].id, title)
+            return ActiveWindow(chain[-1].id, "")
+        except self.error:
+            return None
 
     def window(self, points: tuple[tuple[int, int], ...]) -> int | None:
         try:
-            focus = self.display.get_input_focus().focus
-            if isinstance(focus, int) or focus.id == self.root.id:
+            chain = list(self._ancestry())
+            if not chain:
                 return None
-            while True:
-                parent = focus.query_tree().parent
-                if parent.id == self.root.id:
-                    break
-                focus = parent
+            focus = chain[-1]
             if not points:
                 return focus.id
             # Top-level stacking check also rejects independent pop-ups over a button.
@@ -80,7 +116,10 @@ class X11Focus:
         self.display.close()
 
 
-def focus_backend() -> WindowsFocus | X11Focus:
+Focus = WindowsFocus | X11Focus
+
+
+def focus_backend() -> Focus:
     if sys.platform == "win32":
         return WindowsFocus()
     if sys.platform == "linux":
@@ -97,16 +136,26 @@ def foreground() -> int | None:
 
 
 class Clicker:
-    def __init__(self, layout: Layout, target_window: int):
+    def __init__(self, focus: Focus, accepts_title: Callable[[str], bool]):
         import pyautogui
 
         self.mouse: Any = pyautogui
-        self.focus = focus_backend()
-        self.points = tuple(rect.center for rect in layout.tiles)
-        self.bound = target_window
+        self.focus = focus
+        self.accepts_title = accepts_title
+        self.points: tuple[tuple[int, int], ...] = ()
+        self.bound: int | None = None
         self.disarmed = False
 
+    def bind(self, layout: Layout, target_window: int | None) -> None:
+        self.points = tuple(rect.center for rect in layout.tiles)
+        self.bound = target_window
+
     def current_window(self) -> int | None:
+        if self.bound is None:
+            return None
+        active = self.focus.active()
+        if active is None or active.handle != self.bound or not self.accepts_title(active.title):
+            return None
         window = self.focus.window(self.points)
         return window if window == self.bound else None
 
@@ -138,6 +187,3 @@ class Clicker:
             self.disarmed = True
             return False, "Falha ao acionar o mouse"
         return True, "Clique enviado"
-
-    def close(self) -> None:
-        self.focus.close()

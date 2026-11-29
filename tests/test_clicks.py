@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from kaauto.clicks import Clicker
+from kaauto.clicks import ActiveWindow, Clicker
 
 
 def clicker():
@@ -12,7 +12,10 @@ def clicker():
     )
     target = object.__new__(Clicker)
     target.mouse, target.bound, target.disarmed = mouse, 10, False
-    target.focus = SimpleNamespace(window=Mock(return_value=10))
+    target.focus = SimpleNamespace(
+        window=Mock(return_value=10), active=Mock(return_value=ActiveWindow(10, "Kahoot!"))
+    )
+    target.accepts_title = lambda title: title == "Kahoot!"
     target.points = ((20, 30), (60, 70), (80, 70))
     return target
 
@@ -40,3 +43,10 @@ def test_corner_failsafe_disarms_the_session():
     assert click.disarmed
     assert not click.click(10, 0, lambda: True, lambda: True)[0]
     click.mouse.click.assert_called_once()
+
+
+def test_same_window_with_a_different_tab_title_cannot_click():
+    target = clicker()
+    target.focus.active.side_effect = [ActiveWindow(10, "Kahoot!"), ActiveWindow(10, "Outra aba")]
+    assert not target.click(10, 0, lambda: True, lambda: True)[0]
+    target.mouse.click.assert_not_called()
