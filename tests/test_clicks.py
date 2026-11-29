@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from kaauto.clicks import ActiveWindow, Clicker
+from kaauto.clicks import Clicker, WindowInfo
 
 
 def clicker():
@@ -13,7 +13,7 @@ def clicker():
     target = object.__new__(Clicker)
     target.mouse, target.bound, target.disarmed = mouse, 10, False
     target.focus = SimpleNamespace(
-        window=Mock(return_value=10), active=Mock(return_value=ActiveWindow(10, "Kahoot!"))
+        window=Mock(return_value=10), active=Mock(return_value=WindowInfo(10, "Kahoot!"))
     )
     target.accepts_title = lambda title: title == "Kahoot!"
     target.points = ((20, 30), (60, 70), (80, 70))
@@ -47,6 +47,32 @@ def test_corner_failsafe_disarms_the_session():
 
 def test_same_window_with_a_different_tab_title_cannot_click():
     target = clicker()
-    target.focus.active.side_effect = [ActiveWindow(10, "Kahoot!"), ActiveWindow(10, "Outra aba")]
+    target.focus.active.side_effect = [WindowInfo(10, "Kahoot!"), WindowInfo(10, "Outra aba")]
     assert not target.click(10, 0, lambda: True, lambda: True)[0]
     target.mouse.click.assert_not_called()
+
+
+def test_win32_name_and_pointer_check_work_for_a_background_browser(monkeypatch):
+    import ctypes
+
+    from kaauto.clicks import WindowsFocus
+
+    def get_title(handle, buffer, size):
+        buffer.value = "Quiz, 11 de 13 - Kahoot! - Google Chrome" if handle == 20 else "KaAuto"
+        return len(buffer.value)
+
+    api = SimpleNamespace(
+        GetForegroundWindow=Mock(return_value=32),
+        WindowFromPoint=Mock(side_effect=lambda point: 21 if point.x < 1100 else 33),
+        GetAncestor=Mock(side_effect=lambda handle, mode: {21: 20, 33: 32}[handle]),
+        GetWindowTextW=Mock(side_effect=get_title),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: api, raising=False)
+    focus = WindowsFocus()
+    quiz = ((50, 700), (400, 830), (880, 910))
+    assert focus.visible(quiz) == WindowInfo(20, "Quiz, 11 de 13 - Kahoot! - Google Chrome")
+    assert focus.active() == WindowInfo(32, "KaAuto")
+    assert focus.window(quiz) is None
+    assert focus.visible((*quiz, (1300, 950))) is None
+    api.GetForegroundWindow.return_value = 20
+    assert focus.window(quiz) == 20

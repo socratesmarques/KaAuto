@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 from kaauto import ui
 from kaauto.discovery import LocatedQuiz
 from kaauto.domain import Layout, Rect
-from kaauto.solver import DEMO_MODEL
+from kaauto.solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL
 
 
 def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_path):
@@ -46,6 +46,10 @@ def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_
         Rect(0, 0, 800, 600),
     )
     window.worker.location.emit(LocatedQuiz(layout, 2, 17))
-    assert window.detected_layout.text() == "Tela 2 · 2 alternativas detectadas"
+    assert "Kahoot · Tela 2 · 2 alternativas" in window.detected_layout.text()
+    assert "API de teste ativa" in window.detected_layout.text()
     window.worker = None
+    window._running(False)
+    QTest.mouseClick(window.openai, Qt.MouseButton.LeftButton)
+    assert (window.url.text(), window.model.text()) == (DEFAULT_URL, DEFAULT_MODEL)
     window.close()

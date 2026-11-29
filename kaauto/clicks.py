@@ -9,7 +9,7 @@ from .domain import Layout
 
 
 @dataclass(frozen=True)
-class ActiveWindow:
+class WindowInfo:
     handle: int
     title: str
 
@@ -29,19 +29,27 @@ class WindowsFocus:
         self.user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         self.buffer = ctypes.create_unicode_buffer(512)
 
-    def active(self) -> ActiveWindow | None:
-        handle = self.user.GetForegroundWindow()
-        if not handle:
-            return None
+    def _info(self, handle: int) -> WindowInfo:
         size = self.user.GetWindowTextW(handle, self.buffer, len(self.buffer))
-        return ActiveWindow(handle, self.buffer.value if size else "")
+        return WindowInfo(handle, self.buffer.value if size else "")
+
+    def active(self) -> WindowInfo | None:
+        handle = self.user.GetForegroundWindow()
+        return self._info(handle) if handle else None
+
+    def _at(self, point: tuple[int, int]) -> int | None:
+        hwnd = self.user.WindowFromPoint(self.point(*point))
+        return self.user.GetAncestor(hwnd, 2) if hwnd else None
+
+    def visible(self, points: tuple[tuple[int, int], ...]) -> WindowInfo | None:
+        handle = self._at(points[0])
+        if handle and all(self._at(point) == handle for point in points[1:]):
+            return self._info(handle)
+        return None
 
     def window(self, points: tuple[tuple[int, int], ...]) -> int | None:
         active = self.user.GetForegroundWindow()
-        if active and all(
-            self.user.GetAncestor(self.user.WindowFromPoint(self.point(x, y)), 2) == active
-            for x, y in points
-        ):
+        if active and all(self._at(point) == active for point in points):
             return active
         return None
 
@@ -66,19 +74,54 @@ class X11Focus:
             yield focus
             focus = focus.query_tree().parent
 
-    def active(self) -> ActiveWindow | None:
+    def _title(self, window) -> str:
+        prop = window.get_full_property(self.net_name, self.utf8)
+        title = prop.value if prop else window.get_wm_name()
+        if isinstance(title, bytes):
+            return title.decode("utf-8", errors="replace")
+        return title if isinstance(title, str) else ""
+
+    def active(self) -> WindowInfo | None:
         try:
             chain = list(self._ancestry())
-            if not chain:
+            if chain:
+                title = next(filter(None, map(self._title, reversed(chain))), "")
+                return WindowInfo(chain[-1].id, title)
+        except self.error:
+            return None
+        return None
+
+    def _top_visible(self, points: tuple[tuple[int, int], ...]):
+        # All points must be visible in the same top-level window.
+        points = set(points)
+        for window in reversed(self.root.query_tree().children):
+            if window.get_attributes().map_state != self.viewable:
+                continue
+            geo = window.get_geometry()
+            pos = self.root.translate_coords(window, 0, 0)
+            covered = sum(
+                pos.x <= x < pos.x + geo.width and pos.y <= y < pos.y + geo.height
+                for x, y in points
+            )
+            if covered:
+                return window if covered == len(points) else None
+        return None
+
+    def visible(self, points: tuple[tuple[int, int], ...]) -> WindowInfo | None:
+        try:
+            window = self._top_visible(points)
+            if window is None:
                 return None
-            for window in reversed(chain):
-                prop = window.get_full_property(self.net_name, self.utf8)
-                title = prop.value if prop else window.get_wm_name()
-                if isinstance(title, bytes):
-                    title = title.decode("utf-8", errors="replace")
-                if isinstance(title, str) and title:
-                    return ActiveWindow(chain[-1].id, title)
-            return ActiveWindow(chain[-1].id, "")
+            title = self._title(window)
+            if not title:
+                # Reparenting window managers put the client inside a frame.
+                children = (
+                    child
+                    for child in reversed(window.query_tree().children)
+                    if child.get_attributes().map_state == self.viewable
+                )
+                title = next(filter(None, map(self._title, children)), "")
+            return WindowInfo(window.id, title)
         except self.error:
             return None
 
@@ -87,27 +130,11 @@ class X11Focus:
             chain = list(self._ancestry())
             if not chain:
                 return None
-            focus = chain[-1]
             if not points:
-                return focus.id
-            # Top-level stacking check also rejects independent pop-ups over a button.
-            remaining = set(points)
-            for window in reversed(self.root.query_tree().children):
-                if window.get_attributes().map_state != self.viewable:
-                    continue
-                geo = window.get_geometry()
-                position = self.root.translate_coords(window, 0, 0)
-                covered = {
-                    (x, y)
-                    for x, y in remaining
-                    if position.x <= x < position.x + geo.width
-                    and position.y <= y < position.y + geo.height
-                }
-                if covered and window.id != focus.id:
-                    return None
-                remaining -= covered
-                if not remaining:
-                    return focus.id
+                return chain[-1].id
+            window = self._top_visible(points)
+            if window is not None and window.id == chain[-1].id:
+                return window.id
         except self.error:
             return None
         return None

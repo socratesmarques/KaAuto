@@ -39,6 +39,15 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
+def is_demo_api(url: str, model: str) -> bool:
+    if url.rstrip("/") == DEMO_URL:
+        return True
+    try:
+        return model == DEMO_MODEL and is_loopback(urlsplit(url).hostname)
+    except ValueError:
+        return False
+
+
 def validate(settings: Settings) -> None:
     try:
         url = urlsplit(settings.url)

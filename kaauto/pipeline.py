@@ -8,14 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from time import perf_counter
-from urllib.parse import urlsplit
 
 from mss import MSS
 
 from .clicks import Clicker, focus_backend
-from .discovery import LocatedQuiz, ScreenLocator, close_layout, panel_frame
+from .discovery import LocatedQuiz, QuizSource, ScreenLocator, close_layout, panel_frame
 from .domain import Answer, Question, Result, Settings, Timing
-from .solver import DEMO_MODEL, Solver, SolverError, is_loopback
+from .solver import Solver, SolverError, is_demo_api
 from .storage import Store
 from .vision import (
     OCR,
@@ -30,7 +29,8 @@ from .vision import (
 
 MIN_OCR = 0.62
 BLANK_RESET = 0.35
-SEARCHING = "Esperando o quiz na janela em foco"
+SEARCHING = "Procurando o quiz na tela"
+DEMO_MISMATCH = "Selecione uma API para o Kahoot"
 
 
 @dataclass
@@ -64,13 +64,14 @@ class Monitor:
     ):
         self.settings, self.data_dir = settings, data_dir
         self.stop, self.auto = stop, auto
+        self.demo_api = is_demo_api(settings.url, settings.model)
         self.on_read, self.on_result, self.on_status = on_read, on_result, on_status
         self.on_location = on_location
         self.location: LocatedQuiz | None = None
         self.vision: Vision | None = None
         self.next_scan = 0.0
         self.view = ViewState()
-        self.last_identity: str | None = None
+        self.last_identity: tuple[QuizSource, str] | None = None
         self.attempts = 0
         self.retry_at = 0.0
 
@@ -89,10 +90,7 @@ class Monitor:
                 focus = None
             if focus is not None:
                 stack.callback(focus.close)
-            simulator = self.settings.model == DEMO_MODEL and is_loopback(
-                urlsplit(self.settings.url).hostname
-            )
-            locator = ScreenLocator(capture, focus, simulator)
+            locator = ScreenLocator(capture, focus)
             try:
                 clicker = Clicker(focus, locator.accepts_title) if focus else None
             except Exception:  # noqa: BLE001 - allow manual mode if OS input is unavailable
@@ -135,6 +133,7 @@ class Monitor:
         if (
             self.location is None
             or self.location.window != location.window
+            or self.location.source != location.source
             or not close_layout(self.location.layout, location.layout)
         ):
             self.location = location
@@ -263,7 +262,7 @@ class Monitor:
         clicker: Clicker | None,
     ) -> asyncio.Task | None:
         self.attempts = 3
-        if question.identity == self.last_identity:
+        if (self.location.source, question.identity) == self.last_identity:
             self.on_status("Pergunta já processada")
             return None
         self.on_read(question)
@@ -287,28 +286,32 @@ class Monitor:
         clicker: Clicker | None,
     ) -> None:
         timing = obs.timing
-        started = perf_counter()
-        answer = store.lookup(self.settings.namespace, question)
-        timing.cache += (perf_counter() - started) * 1000
-        status = "Modo manual"
+        answer = None
         clicked = False
-        if answer is None:
-            self.on_status("Consultando a API…")
+        status = "Modo manual"
+        if self.demo_api and self.location.source == "kahoot":
+            status = DEMO_MISMATCH
+        else:
             started = perf_counter()
-            try:
-                budget = self.settings.max_age - (started - self.view.since)
-                answer = await asyncio.wait_for(solver.answer(question), budget)
-            except SolverError as exc:
-                status = str(exc)
-            except TimeoutError:
-                status = "O tempo máximo para responder expirou"
-            timing.api = (perf_counter() - started) * 1000
+            answer = store.lookup(self.settings.namespace, question)
+            timing.cache += (perf_counter() - started) * 1000
+            if answer is None:
+                self.on_status("Consultando a API…")
+                started = perf_counter()
+                try:
+                    budget = self.settings.max_age - (started - self.view.since)
+                    answer = await asyncio.wait_for(solver.answer(question), budget)
+                except SolverError as exc:
+                    status = str(exc)
+                except TimeoutError:
+                    status = "O tempo máximo para responder expirou"
+                timing.api = (perf_counter() - started) * 1000
         if self.stop.is_set() or self.view.epoch != obs.epoch:
             return
         if answer is not None:
             clicked, status = self._maybe_click(obs, question, answer, locator, clicker)
         timing.total = (perf_counter() - self.view.since) * 1000
-        self.last_identity = question.identity
+        self.last_identity = (self.location.source, question.identity)
         result = Result(question, answer, timing, status, clicked)
         self.on_result(result)
         store.save(self.settings.namespace, result, obs.fingerprint)

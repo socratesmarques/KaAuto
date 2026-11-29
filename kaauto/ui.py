@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from .discovery import LocatedQuiz
 from .domain import Question, Result, Settings
 from .pipeline import Monitor
-from .solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL, DEMO_URL, validate
+from .solver import DEFAULT_MODEL, DEFAULT_URL, DEMO_MODEL, DEMO_URL, is_demo_api, validate
 from .storage import Store
 
 STYLE = """
@@ -240,6 +240,14 @@ class MainWindow(QMainWindow):
         right.addWidget(self.detected_layout)
 
         right.addWidget(label("Configuração da API", "section"))
+        presets = QHBoxLayout()
+        self.openai = QPushButton("OpenAI")
+        self.openai.clicked.connect(self._openai)
+        self.demo = QPushButton("Simulador local")
+        self.demo.clicked.connect(self._demo)
+        presets.addWidget(self.openai)
+        presets.addWidget(self.demo)
+        right.addLayout(presets)
         self.url = QLineEdit(self.prefs.value("url", DEFAULT_URL, type=str))
         self.url.setAccessibleName("URL base da API")
         self.model = QLineEdit(self.prefs.value("model", DEFAULT_MODEL, type=str))
@@ -258,9 +266,6 @@ class MainWindow(QMainWindow):
         form.addRow("Chave", self.key)
         form.addRow("Conf. p/ clique", self.threshold)
         right.addLayout(form)
-        self.demo = QPushButton("Configurar simulador local")
-        self.demo.clicked.connect(self._demo)
-        right.addWidget(self.demo)
         right.addStretch()
         row.addWidget(controls, 2)
         scroll.setWidget(content)
@@ -323,9 +328,19 @@ class MainWindow(QMainWindow):
             self.detected_layout.setText("Abra o quiz e deixe o enunciado e as opções visíveis.")
             return
         count = len(location.layout.options)
-        self.detected_layout.setText(
-            f"Tela {location.screen_number} · {count} alternativas detectadas"
-        )
+        source = "Kahoot" if location.source == "kahoot" else "Simulador"
+        detail = f"{source} · Tela {location.screen_number} · {count} alternativas"
+        if location.source == "kahoot" and is_demo_api(self.url.text(), self.model.text()):
+            detail += (
+                "\nAPI de teste ativa. Interrompa e selecione OpenAI ou configure outro provedor."
+            )
+        self.detected_layout.setText(detail)
+
+    def _openai(self):
+        if self.url.text().strip().rstrip("/") != DEFAULT_URL:
+            self.key.clear()
+        self.url.setText(DEFAULT_URL)
+        self.model.setText(DEFAULT_MODEL)
 
     def _demo(self):
         self.url.setText(DEMO_URL)
@@ -347,7 +362,7 @@ class MainWindow(QMainWindow):
     def _start(self):
         url = self.url.text().strip().rstrip("/")
         key = self.key.text().strip()
-        if not key and url != DEMO_URL:
+        if not key and not is_demo_api(url, self.model.text().strip()):
             key = os.environ.get("KAAUTO_API_KEY", "")
             if not key and url == DEFAULT_URL:
                 key = os.environ.get("OPENAI_API_KEY", "")
@@ -380,6 +395,7 @@ class MainWindow(QMainWindow):
             self.model,
             self.key,
             self.threshold,
+            self.openai,
             self.demo,
         ):
             widget.setEnabled(not running)

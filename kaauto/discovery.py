@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from time import perf_counter
+from typing import Literal
 
 import cv2
 import numpy as np
 from mss import MSS
 
-from .clicks import ActiveWindow, Focus
+from .clicks import Focus
 from .domain import Layout, Rect
 from .vision import Image, capture_screen, monitors
 
@@ -235,11 +237,15 @@ def close_layout(first: Layout, second: Layout) -> bool:
     )
 
 
+QuizSource = Literal["kahoot", "simulator"]
+
+
 @dataclass(frozen=True)
 class LocatedQuiz:
     layout: Layout
     screen_number: int
     window: int | None
+    source: QuizSource = "kahoot"
 
 
 @dataclass(frozen=True)
@@ -254,79 +260,93 @@ def panel_frame(frame: Image, layout: Layout) -> Image:
     return frame[y : y + rect.height, x : x + rect.width]
 
 
-def supported_title(title: str, simulator: bool) -> bool:
+BROWSER_SUFFIXES = ("chromium", "chrome", "firefox", "edge", "brave", "vivaldi", "opera")
+QUESTION_PROGRESS = re.compile(r"\b\d+\s*(?:/|de|of|von|sur|di|van|av|z)\s*\d+\b")
+
+
+def quiz_source(title: str) -> QuizSource | None:
     title = " ".join(title.casefold().split())
-    names = ("simulador local · kaauto",) if simulator else ("kahoot!", "play kahoot!", "kahoot.it")
-    for name in names:
-        if title == name:
-            return True
-        for separator in (" - ", " – ", " — "):
-            if title.startswith(name + separator) and title.endswith(
-                ("chromium", "chrome", "firefox", "edge", "brave", "vivaldi", "opera")
-            ):
-                return True
-    return False
+    parts = re.split(r" [-–—|] ", title)
+    browser = len(parts) > 1 and parts[-1].endswith(BROWSER_SUFFIXES)
+    if browser:
+        parts.pop()
+    if parts[0] == "simulador local · kaauto" and (len(parts) == 1 or browser):
+        return "simulator"
+    names = ("kahoot!", "kahoot", "play kahoot!", "kahoot.it")
+    if parts[0] in names and (len(parts) == 1 or browser):
+        return "kahoot"
+    # The participant tab changes from "Kahoot!" to "Quiz, 11 de 13 - Kahoot!".
+    if (
+        len(parts) >= 2
+        and parts[1] in names
+        and QUESTION_PROGRESS.search(parts[0])
+        and (len(parts) == 2 or browser)
+    ):
+        return "kahoot"
+    return None
 
 
 class ScreenLocator:
-    def __init__(self, capture: MSS, focus: Focus | None, simulator: bool):
-        self.capture, self.focus, self.simulator = capture, focus, simulator
-        self.detector = QuizDetector(simulator)
+    def __init__(self, capture: MSS, focus: Focus | None):
+        self.capture, self.focus = capture, focus
+        self.detectors: dict[QuizSource, QuizDetector] = {
+            "kahoot": QuizDetector(),
+            "simulator": QuizDetector(simulator=True),
+        }
         self.screens = monitors(capture)
         if not self.screens:
             raise ValueError("Nenhuma tela disponível para captura.")
-        primary = capture.primary_monitor
+        primary = capture.primary_monitor or {}
         self.primary = next(
             (
                 screen
                 for screen in self.screens
-                if all(primary[key] == value for key, value in screen.as_mss().items())
+                if all(primary.get(key) == value for key, value in screen.as_mss().items())
             ),
             None,
         )
 
-    def accepts_title(self, title: str) -> bool:
-        return supported_title(title, self.simulator)
+    @staticmethod
+    def accepts_title(title: str) -> bool:
+        return quiz_source(title) is not None
 
     def scan(self, previous: LocatedQuiz | None) -> tuple[Scan | None, float]:
         active = self.focus.active() if self.focus else None
-        if self.focus and (active is None or not self.accepts_title(active.title)):
-            return None, 0.0
-
+        active_source = quiz_source(active.title) if active else None
         capture_ms = 0.0
-        candidates = []
-        screens = self.screens
-        if previous and active and previous.window == active.handle:
-            # Follow the current window first. A move to another screen is picked up below.
-            screens = [
-                previous.layout.monitor,
-                *(screen for screen in self.screens if screen != previous.layout.monitor),
-            ]
-        for screen in screens:
+        frames = {}
+        for screen in self.screens:
             started = perf_counter()
-            frame = capture_screen(self.capture, screen)
+            frames[screen] = capture_screen(self.capture, screen)
             capture_ms += (perf_counter() - started) * 1000
-            candidates.extend(self._matches(frame, screen, active))
-            if len(candidates) > 1:
-                return None, capture_ms
-        return (candidates[0] if candidates else None), capture_ms
 
-    def _matches(self, frame: Image, screen: Rect, active: ActiveWindow | None) -> list[Scan]:
+        preferred = active_source or (previous.source if previous else "kahoot")
+        candidates = []
+        for source in (preferred, "simulator" if preferred == "kahoot" else "kahoot"):
+            matches = [
+                match
+                for screen, frame in frames.items()
+                for match in self._matches(frame, screen, source)
+            ]
+            if active_source == source:
+                foreground = [match for match in matches if match.location.window == active.handle]
+                if foreground:
+                    return (foreground[0] if len(foreground) == 1 else None), capture_ms
+            candidates.extend(matches)
+        return (candidates[0] if len(candidates) == 1 else None), capture_ms
+
+    def _matches(self, frame: Image, screen: Rect, source: QuizSource) -> list[Scan]:
         matches = []
-        for layout in self.detector.find(frame, screen):
-            if self.focus and (
-                active is None
-                or self.focus.window(tuple(rect.center for rect in layout.tiles)) != active.handle
-            ):
-                continue
-            matches.append(
-                Scan(
-                    LocatedQuiz(
-                        layout, self.screens.index(screen) + 1, active.handle if active else None
-                    ),
-                    frame,
-                )
+        for layout in self.detectors[source].find(frame, screen):
+            window = None
+            if self.focus:
+                window = self.focus.visible(tuple(rect.center for rect in layout.tiles))
+                if window is None or quiz_source(window.title) != source:
+                    continue
+            location = LocatedQuiz(
+                layout, self.screens.index(screen) + 1, window.handle if window else None, source
             )
+            matches.append(Scan(location, frame))
         return matches
 
     def confirm(self, location: LocatedQuiz) -> Image | None:
@@ -334,12 +354,16 @@ class ScreenLocator:
         if (
             active is None
             or active.handle != location.window
-            or not self.accepts_title(active.title)
+            or quiz_source(active.title) != location.source
         ):
             return None
         screen = location.layout.monitor
         frame = capture_screen(self.capture, screen)
-        matches = self._matches(frame, screen, active)
+        matches = [
+            match
+            for match in self._matches(frame, screen, location.source)
+            if match.location.window == active.handle
+        ]
         if len(matches) == 1 and close_layout(location.layout, matches[0].location.layout):
             return panel_frame(frame, location.layout)
         return None
