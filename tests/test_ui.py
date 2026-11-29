@@ -55,7 +55,19 @@ def test_start_uses_automatic_discovery_without_a_saved_layout(monkeypatch, tmp_
     assert (window.url.text(), window.model.text()) == (DEFAULT_URL, DEFAULT_MODEL)
     window.key.setText("chave-de-teste")
     QTest.mouseClick(window.ollama, Qt.MouseButton.LeftButton)
-    assert (window.url.text(), window.model.text()) == (OLLAMA_URL, OLLAMA_MODEL)
+    assert window.url.text() == OLLAMA_URL
+    assert window.model_slot.currentWidget() == window.local_model
+    assert not window.local_model.isEditable()
+    assert not window.start_btn.isEnabled()
+    window._models_loaded(["outro:latest", OLLAMA_MODEL])
+    assert window.local_model.currentText() == OLLAMA_MODEL
+    assert window.start_btn.isEnabled()
+    window.local_model.setCurrentText("outro:latest")
+    window.local_model.activated.emit(window.local_model.currentIndex())
+    window._models_loaded([OLLAMA_MODEL, "outro:latest"])
+    assert window.local_model.currentText() == "outro:latest"
+    assert window.prefs.value("ollama_model") == "outro:latest"
+    assert window.overlay.isVisible()
     assert not window.key.text()
     assert not window.key.isEnabled()
     window.close()

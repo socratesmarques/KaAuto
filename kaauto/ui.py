@@ -6,10 +6,11 @@ import sqlite3
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from .discovery import LocatedQuiz
 from .domain import Question, Result, Settings
+from .ollama_models import OllamaModels
 from .overlay import QuizOverlay
 from .pipeline import Monitor
 from .solver import (
@@ -151,6 +154,21 @@ class MainWindow(QMainWindow):
         self.worker: Worker | None = None
         self.closing = False
         self.overlay = QuizOverlay()
+        previous_url = self.prefs.value("url", OLLAMA_URL, type=str)
+        legacy_model = (
+            self.prefs.value("model", OLLAMA_MODEL, type=str)
+            if is_ollama_api(previous_url)
+            else OLLAMA_MODEL
+        )
+        self.preferred_local_model = self.prefs.value("ollama_model", legacy_model, type=str)
+        self.local_endpoint = None
+        self.model_catalog = OllamaModels(self)
+        self.model_catalog.loaded.connect(self._models_loaded)
+        self.model_catalog.unavailable.connect(self._models_unavailable)
+        self.model_timer = QTimer(self)
+        self.model_timer.setSingleShot(True)
+        self.model_timer.setInterval(240)
+        self.model_timer.timeout.connect(self._reload_models)
         self.setWindowTitle("KaAuto")
         self.resize(1120, 770)
         self.setMinimumSize(700, 560)
@@ -271,8 +289,21 @@ class MainWindow(QMainWindow):
         right.addLayout(presets)
         self.url = QLineEdit(self.prefs.value("url", OLLAMA_URL, type=str))
         self.url.setAccessibleName("URL base da API")
-        self.model = QLineEdit(self.prefs.value("model", OLLAMA_MODEL, type=str))
-        self.model.setAccessibleName("Modelo da API")
+        external_model = (
+            DEFAULT_MODEL
+            if is_ollama_api(self.url.text())
+            else self.prefs.value("model", DEFAULT_MODEL, type=str)
+        )
+        self.model = QLineEdit(external_model)
+        self.model.setAccessibleName("Modelo da API externa")
+        self.local_model = QComboBox()
+        self.local_model.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.local_model.setAccessibleName("Modelo instalado no Ollama")
+        self.local_model.setPlaceholderText("Selecione um modelo")
+        self.local_model.activated.connect(self._remember_local_model)
+        self.model_slot = QStackedWidget()
+        self.model_slot.addWidget(self.model)
+        self.model_slot.addWidget(self.local_model)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText("Chave de API desta sessão")
@@ -283,16 +314,18 @@ class MainWindow(QMainWindow):
         self.threshold.setValue(self.prefs.value("confidence", 85, type=int))
         form = QFormLayout()
         form.addRow("URL base", self.url)
-        form.addRow("Modelo", self.model)
+        form.addRow("Modelo", self.model_slot)
         form.addRow("Chave", self.key)
         form.addRow("Conf. p/ clique", self.threshold)
         right.addLayout(form)
+        self.refresh_models = QPushButton("Atualizar modelos")
+        self.refresh_models.clicked.connect(self._reload_models)
+        right.addWidget(self.refresh_models)
         self.api_note = label("", "muted")
         self.api_note.setWordWrap(True)
-        self.url.textChanged.connect(self._api_note)
-        self.model.textChanged.connect(self._api_note)
+        self.url.textChanged.connect(self._update_api_controls)
         right.addWidget(self.api_note)
-        self._api_note()
+        self._update_api_controls()
         right.addStretch()
         row.addWidget(controls, 2)
         scroll.setWidget(content)
@@ -358,23 +391,88 @@ class MainWindow(QMainWindow):
         count = len(location.layout.options)
         source = "Kahoot" if location.source == "kahoot" else "Simulador"
         detail = f"{source} · Tela {location.screen_number} · {count} alternativas"
-        if location.source == "kahoot" and is_demo_api(self.url.text(), self.model.text()):
+        if location.source == "kahoot" and is_demo_api(self.url.text(), self._model_name()):
             detail += "\nAPI de teste ativa. Interrompa e selecione Ollama local ou configure outro provedor."
         self.detected_layout.setText(detail)
 
-    def _api_note(self):
-        local = is_ollama_api(self.url.text().strip())
-        self.api_note.setText(f"No terminal, execute ollama pull {self.model.text().strip()}")
-        self.api_note.setVisible(local)
+    def _model_name(self) -> str:
+        if self.local_endpoint:
+            return self.local_model.currentText()
+        return self.model.text().strip()
+
+    def _update_api_controls(self):
+        url = self.url.text().strip().rstrip("/")
+        endpoint = url if is_ollama_api(url) else None
+        self.model_slot.setCurrentWidget(self.local_model if endpoint else self.model)
+        self.api_note.setVisible(endpoint is not None)
+        self.refresh_models.setVisible(endpoint is not None)
         self.key.setPlaceholderText(
-            "Sem chave no Ollama local" if local else "Chave de API desta sessão"
+            "Sem chave no Ollama local" if endpoint else "Chave de API desta sessão"
         )
-        self.key.setEnabled(self.worker is None and not local)
+        self.key.setEnabled(self.worker is None and endpoint is None)
+        if endpoint != self.local_endpoint:
+            self.local_endpoint = endpoint
+            self.model_timer.stop()
+            self.model_catalog.cancel()
+            self.local_model.clear()
+            if endpoint:
+                self._models_loading()
+                self.model_timer.start()
+        self._update_start()
+
+    def _models_loading(self):
+        self.local_model.setPlaceholderText("Consultando o Ollama…")
+        self.api_note.setText("Buscando os modelos instalados.")
+        self.local_model.setEnabled(False)
+
+    def _reload_models(self):
+        if self.local_endpoint and self.worker is None:
+            self.model_timer.stop()
+            self.local_model.clear()
+            self._models_loading()
+            self._update_start()
+            self.model_catalog.load(self.local_endpoint)
+
+    def _models_loaded(self, models: list[str]):
+        self.local_model.clear()
+        if not models:
+            self.local_model.setPlaceholderText("Nenhum modelo instalado")
+            self.api_note.setText(
+                f"Execute ollama pull {OLLAMA_MODEL} e clique em Atualizar modelos."
+            )
+        else:
+            self.local_model.addItems(models)
+            preferred = self.preferred_local_model
+            if preferred not in models:
+                preferred = OLLAMA_MODEL if OLLAMA_MODEL in models else models[0]
+            self.local_model.setCurrentText(preferred)
+            self.api_note.setText("Selecione um modelo instalado no Ollama.")
+        self.local_model.setEnabled(bool(models))
+        self._update_start()
+
+    def _models_unavailable(self):
+        self.local_model.setPlaceholderText("Ollama indisponível")
+        self.api_note.setText("Abra o Ollama e clique em Atualizar modelos.")
+        self._update_start()
+
+    def _remember_local_model(self, _index: int):
+        model = self.local_model.currentText()
+        if model:
+            self.preferred_local_model = model
+            self.prefs.setValue("ollama_model", model)
+
+    def _update_start(self):
+        self.start_btn.setEnabled(
+            self.worker is None
+            and (not self.local_endpoint or self.local_model.currentIndex() >= 0)
+        )
 
     def _ollama(self):
         self.key.clear()
-        self.url.setText(OLLAMA_URL)
-        self.model.setText(OLLAMA_MODEL)
+        if self.local_endpoint == OLLAMA_URL:
+            self._reload_models()
+        else:
+            self.url.setText(OLLAMA_URL)
 
     def _openai(self):
         if self.url.text().strip().rstrip("/") != DEFAULT_URL:
@@ -401,16 +499,16 @@ class MainWindow(QMainWindow):
 
     def _toggle_overlay(self, checked):
         self.prefs.setValue("overlay", checked)
-        self.overlay.set_enabled(checked and self.worker is not None and self.stop_btn.isEnabled())
+        self.overlay.set_enabled(checked)
 
     def _start(self):
         url = self.url.text().strip().rstrip("/")
         key = self.key.text().strip()
-        if not key and not is_ollama_api(url) and not is_demo_api(url, self.model.text().strip()):
+        if not key and not is_ollama_api(url) and not is_demo_api(url, self._model_name()):
             key = os.environ.get("KAAUTO_API_KEY", "")
             if not key and url == DEFAULT_URL:
                 key = os.environ.get("OPENAI_API_KEY", "")
-        settings = Settings(url, self.model.text().strip(), key, self.threshold.value() / 100)
+        settings = Settings(url, self._model_name(), key, self.threshold.value() / 100)
         try:
             validate(settings)
         except ValueError as exc:
@@ -418,6 +516,8 @@ class MainWindow(QMainWindow):
             return
         self.prefs.setValue("url", settings.url)
         self.prefs.setValue("model", settings.model)
+        if self.local_endpoint:
+            self._remember_local_model(self.local_model.currentIndex())
         self.prefs.setValue("confidence", self.threshold.value())
         self._show_question(Question("", (), 0))
         self._show_location(None)
@@ -433,12 +533,14 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _running(self, running):
-        self.start_btn.setEnabled(not running)
+        self._update_start()
         self.stop_btn.setEnabled(running)
-        self.overlay.set_enabled(running and self.overlay_box.isChecked())
+        self.overlay.set_monitoring(running)
+        self.overlay.set_enabled(self.overlay_box.isChecked())
         for widget in (
             self.url,
-            self.model,
+            self.model_slot,
+            self.refresh_models,
             self.threshold,
             self.ollama,
             self.openai,
@@ -450,7 +552,7 @@ class MainWindow(QMainWindow):
     def _stop(self):
         if self.worker:
             self.worker.stop.set()
-            self.overlay.set_enabled(False)
+            self.overlay.set_monitoring(False)
             self.stop_btn.setEnabled(False)
             self.status.setText("Interrompendo…")
 
@@ -534,5 +636,7 @@ class MainWindow(QMainWindow):
             self._stop()
             event.ignore()
         else:
+            self.model_timer.stop()
+            self.model_catalog.cancel()
             self.overlay.close()
             event.accept()

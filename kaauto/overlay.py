@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QScreen
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .discovery import LocatedQuiz
 from .domain import Question, Rect, Result
@@ -19,6 +19,10 @@ QWidget#quizOverlay {
 }
 QLabel { color: #eef7f2; background: transparent; font-size: 12px; }
 QLabel#overlaySource { color: #9ee8bd; font-size: 11px; font-weight: 700; }
+QLabel#overlayConfidence {
+    color: #e3fff0; background: #284536; border-radius: 5px; padding: 3px 6px;
+    font-size: 11px; font-weight: 700;
+}
 QLabel#overlayPrompt { font-size: 14px; font-weight: 700; }
 QLabel#overlayOption { background: #20312a; border-radius: 4px; padding: 4px 7px; }
 QLabel#overlayOption[chosen="true"] { background: #307751; color: #ffffff; font-weight: 700; }
@@ -41,6 +45,35 @@ def panel_position(work: Rect, quiz: Rect, width: int, height: int) -> Rect | No
         panel = Rect(left, top, width, height)
         if work.contains(panel) and not panel.intersects(quiz):
             return panel
+    return None
+
+
+def work_area(screen: QScreen) -> Rect:
+    area = screen.availableGeometry()
+    return Rect(area.x(), area.y(), area.width(), area.height())
+
+
+def corner(work: Rect, width: int, height: int) -> Rect:
+    return Rect(
+        max(work.left, work.right - width - MARGIN),
+        work.top + min(MARGIN, max(0, work.height - height)),
+        width,
+        height,
+    )
+
+
+def fit_between_tiles(work: Rect, tiles: list[Rect], width: int, height: int) -> Rect | None:
+    # Try the individual tile edges if the combined layout occupies most of the screen.
+    xs = {work.left, corner(work, width, height).left, work.right - width}
+    ys = {work.top, work.bottom - height}
+    for tile in tiles:
+        xs.update((tile.left - width - 2, tile.right + 2))
+        ys.update((tile.top - height - 2, tile.bottom + 2))
+    for left in sorted(xs, reverse=True):
+        for top in sorted(ys):
+            candidate = Rect(left, top, width, height)
+            if work.contains(candidate) and not any(candidate.intersects(tile) for tile in tiles):
+                return candidate
     return None
 
 
@@ -92,6 +125,7 @@ class QuizOverlay(QWidget):
         self.setStyleSheet(STYLE)
         self.setFixedWidth(PANEL_WIDTH)
         self.enabled = False
+        self.monitoring = False
         self.location: LocatedQuiz | None = None
         self.question: Question | None = None
         self.result: Result | None = None
@@ -99,21 +133,33 @@ class QuizOverlay(QWidget):
         self.content = QVBoxLayout(self)
         self.content.setContentsMargins(12, 9, 12, 9)
         self.content.setSpacing(4)
-        self.source = self._label("overlaySource")
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        self.content.addLayout(header)
+        self.source = self._label("overlaySource", header)
+        header.addStretch()
+        self.confidence = self._label("overlayConfidence", header)
         self.prompt = self._label("overlayPrompt")
         self.options = [self._label("overlayOption") for _ in range(6)]
         self.status = self._label("overlayStatus")
 
-    def _label(self, name: str) -> QLabel:
+    def _label(self, name: str, layout: QHBoxLayout | None = None) -> QLabel:
         label = QLabel()
         label.setObjectName(name)
         label.setTextFormat(Qt.TextFormat.PlainText)
-        self.content.addWidget(label)
+        (layout if layout is not None else self.content).addWidget(label)
         return label
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
         self._refresh()
+
+    def set_monitoring(self, monitoring: bool) -> None:
+        self.monitoring = monitoring
+        if not monitoring:
+            self.set_location(None)
+        else:
+            self._refresh()
 
     def set_location(self, location: LocatedQuiz | None) -> None:
         self.location = location
@@ -151,31 +197,42 @@ class QuizOverlay(QWidget):
         )
 
     def _refresh(self) -> None:
-        if not self.enabled or self.location is None:
+        if not self.enabled:
             self.hide()
             return
-        layout = self.location.layout
-        screen = screen_for(layout.monitor)
+        location = self.location if self.monitoring else None
+        layout = location.layout if location else None
+        quiz_screen = screen_for(layout.monitor) if layout else None
+        screen = quiz_screen or QGuiApplication.primaryScreen()
         if screen is None:
             self.hide()
             return
-        game = "Kahoot" if self.location.source == "kahoot" else "Simulador"
-        self.source.setText(f"{game} · {len(layout.options)} alternativas")
-        question = self.question
+
+        work = work_area(screen)
+        question = self.question if location else None
+        result = self.result if location else None
+        value = result.confidence if result else None
+        confidence = f"{value:.0%}" if value is not None else "—"
+        self.confidence.setText(f"Confiança {confidence}")
+        if location:
+            game = "Kahoot" if location.source == "kahoot" else "Simulador"
+            self.source.setText(f"{game} · {len(layout.options)} alternativas")
+        else:
+            self.source.setText("KaAuto")
+        self.prompt.setVisible(location is not None)
         self.prompt.setText(
             self._prompt_text(
                 question.prompt if question and question.prompt else "Lendo o enunciado…"
             )
         )
-        result = self.result
         selected = result.answer.index if result and result.answer else None
         for index, label in enumerate(self.options):
             visible = question is not None and index < len(question.options)
             label.setVisible(visible)
             if not visible:
                 continue
-            value = question.options[index] or "…"
-            line = f"{chr(65 + index)}  {value}"
+            text = question.options[index] or "…"
+            line = f"{chr(65 + index)}  {text}"
             label.setText(
                 label.fontMetrics().elidedText(line, Qt.TextElideMode.ElideRight, PANEL_WIDTH - 44)
             )
@@ -184,50 +241,51 @@ class QuizOverlay(QWidget):
                 label.setProperty("chosen", chosen)
                 label.style().unpolish(label)
                 label.style().polish(label)
-        if result is None:
+
+        if not self.monitoring:
+            status = "Monitoramento parado"
+        elif location is None:
+            status = "Procurando o quiz na tela…"
+        elif result is None:
             status = "Buscando resposta…" if question and question.valid else "Lendo a tela…"
         elif selected is None:
             status = result.status
         else:
-            status = f"Resposta sugerida · {result.confidence:.0%} de confiança"
-        self.status.setText(
-            self.status.fontMetrics().elidedText(
-                status, Qt.TextElideMode.ElideRight, PANEL_WIDTH - 24
-            )
-        )
+            status = "Resposta sugerida"
+        self._set_status(status)
+
         self.content.activate()
-        geometry = screen.availableGeometry()
-        work = Rect(geometry.x(), geometry.y(), geometry.width(), geometry.height())
-        quiz = logical_bounds(layout.bounds, layout.monitor, screen)
         height = self.content.sizeHint().height()
-        position = panel_position(work, quiz, PANEL_WIDTH, height)
-        if position is None:
-            # Leave the answer targets visible even on a crowded desktop.
-            for label in self.options:
-                label.hide()
-            self.prompt.setText(
-                self.prompt.fontMetrics().elidedText(
-                    self.prompt.text().replace("\n", " "),
-                    Qt.TextElideMode.ElideRight,
-                    PANEL_WIDTH - 26,
-                )
-            )
-            if selected is not None:
-                answer = f"Resposta · {chr(65 + selected)}  {question.options[selected]}"
-                self.status.setText(
-                    self.status.fontMetrics().elidedText(
-                        answer,
-                        Qt.TextElideMode.ElideRight,
-                        PANEL_WIDTH - 24,
-                    )
-                )
-            self.content.activate()
-            height = self.content.sizeHint().height()
+        position = None
+        if quiz_screen is not None:
+            quiz = logical_bounds(layout.bounds, layout.monitor, quiz_screen)
             position = panel_position(work, quiz, PANEL_WIDTH, height)
             if position is None:
-                self.hide()
-                return
+                self.prompt.hide()
+                for label in self.options:
+                    label.hide()
+                if selected is not None:
+                    self._set_status(
+                        f"Resposta · {chr(65 + selected)}  {question.options[selected]}"
+                    )
+                self.content.activate()
+                height = self.content.sizeHint().height()
+                tiles = [logical_bounds(tile, layout.monitor, quiz_screen) for tile in layout.tiles]
+                position = fit_between_tiles(work, tiles, PANEL_WIDTH, height)
+                if position is None:
+                    other = next((s for s in QGuiApplication.screens() if s != quiz_screen), None)
+                    if other is not None:
+                        work = work_area(other)
+
+        position = position or corner(work, PANEL_WIDTH, height)
         self.resize(PANEL_WIDTH, height)
         self.move(position.left, position.top)
         if not self.isVisible():
             self.show()
+
+    def _set_status(self, text: str) -> None:
+        self.status.setText(
+            self.status.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideRight, PANEL_WIDTH - 24
+            )
+        )

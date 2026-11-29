@@ -27,15 +27,17 @@ No Linux com sessão gráfica X11, execute `./iniciar.sh` com Python 3.12 e supo
 ## IA local gratuita com Ollama
 
 1. Instale o Ollama para Windows e abra-o para iniciar a API local. [Download do Ollama](https://ollama.com/download/windows)
-2. No PowerShell, baixe o modelo escolhido para o KaAuto.
+2. Se você ainda precisa instalar um modelo, baixe o Qwen3 4B pelo PowerShell.
 
    ```powershell
    ollama pull qwen3:4b
    ```
 
-3. No KaAuto, selecione **Ollama local · grátis** e clique em **Iniciar**. O KaAuto usa a API em `http://127.0.0.1:11434/api` com o modelo `qwen3:4b` e dispensa conta, chave e cota de API. O download do modelo ocupa aproximadamente 2,5 GB. [Modelo no Ollama](https://ollama.com/library/qwen3:4b)
+3. No KaAuto, clique em **Ollama local · grátis**, escolha um modelo instalado em **Modelo** e clique em **Iniciar**. O KaAuto consulta a API em `http://127.0.0.1:11434/api` sem conta ou chave. O download do Qwen3 4B ocupa aproximadamente 2,5 GB. [Modelo no Ollama](https://ollama.com/library/qwen3:4b)
 
-O KaAuto aquece o modelo ao iniciar o monitoramento e pede ao Ollama que o mantenha em memória por 15 minutos após a última consulta. Depois do download do modelo e dos arquivos de OCR, o enunciado e as opções são processados no computador. Para uma opção mais leve, execute `ollama pull qwen2.5:1.5b` e informe `qwen2.5:1.5b` em **Modelo**. Esse modelo ocupa cerca de 986 MB. A velocidade varia com CPU, GPU e tamanho do modelo. [Modelo mais leve](https://ollama.com/library/qwen2.5:1.5b)
+O KaAuto aquece o modelo ao iniciar o monitoramento e pede ao Ollama que o mantenha em memória por 15 minutos após a última consulta. Depois do download do modelo e dos arquivos de OCR, o enunciado e as opções são processados no computador. Para uma opção mais leve, execute `ollama pull qwen2.5:1.5b` e selecione `qwen2.5:1.5b` em **Modelo**. Esse modelo ocupa cerca de 986 MB. A velocidade varia com CPU, GPU e tamanho do modelo. [Modelo mais leve](https://ollama.com/library/qwen2.5:1.5b)
+
+Use **Atualizar modelos** depois de instalar ou remover um modelo. O KaAuto lembra a última escolha e oferece o Qwen3 4B como padrão quando ele estiver instalado e nenhuma escolha anterior estiver disponível.
 
 ## Outros provedores
 
@@ -49,7 +51,7 @@ Ao selecionar um provedor externo, ele recebe o enunciado e as alternativas tran
 1. Abra a tela do participante do Kahoot no navegador do computador. Deixe o enunciado e todas as alternativas visíveis.
 2. Selecione **Ollama local · grátis**, **OpenAI** ou outro provedor configurado e clique em **Iniciar**. O KaAuto identifica a tela, o enunciado e a quantidade de alternativas automaticamente. Você pode manter o navegador e o KaAuto lado a lado. A leitura funciona com o quiz visível, inclusive enquanto a janela do KaAuto está em foco.
 3. Use a sugestão no modo manual ou marque **Clicar automaticamente** para enviar a resposta na tela principal. O clique exige que o navegador do quiz esteja em foco. Para interromper a automação, desmarque a opção, clique em **Interromper** ou leve o cursor ao canto da tela antes do próximo clique.
-4. **Mostrar overlay** abre um painel flutuante fora do enunciado e dos botões. O painel mostra as alternativas lidas e destaca a resposta sugerida. Ele deixa o mouse passar até a janela abaixo e se atualiza a cada pergunta. Quando há pouco espaço na tela, usa uma versão compacta. Desmarque a opção para ocultar o painel.
+4. **Mostrar overlay** mantém um painel flutuante visível enquanto o KaAuto está aberto, inclusive com a janela principal minimizada ou o monitoramento parado. Ele mostra as alternativas lidas, destaca a resposta sugerida e exibe a confiança em um campo próprio. Entre perguntas, a confiança volta a **—**. O painel deixa os cliques passarem e procura espaço fora do conteúdo do quiz. Quando há pouco espaço na tela, usa uma versão compacta. Desmarque a opção para ocultar o painel.
 5. A aba **Monitor** mostra a latência e a aba **Histórico** guarda as respostas e suas origens. **Conf. p/ clique** define o limite do modo automático. O percentual usa o menor valor entre a confiança do OCR e a estimativa do modelo. Um modelo pode estimar confiança alta e ainda errar.
 
 O detector reconhece o layout textual do participante com painel claro de enunciado e 2 a 6 botões coloridos, incluindo verdadeiro ou falso. Mover a janela ou mudar a quantidade de alternativas inicia uma nova detecção. Se mais de um quiz estiver visível, o KaAuto dá preferência ao navegador em foco. Quando há ambiguidade ou uma janela cobre o enunciado ou as alternativas, o KaAuto aguarda uma tela de pergunta clara. Perguntas que dependem de imagens, vídeos ou áudio exigem julgamento humano.
@@ -134,7 +136,11 @@ Elas incluem a geração da resposta e excluem a captura da tela e o OCR.
 Em um teste com a interface, o KaAuto pré-carregou o Qwen3 4B em 3,66 s e exibiu
 duas respostas corretas no overlay após a leitura da tela. As duas consultas
 levaram 5,54 s e 3,08 s. No teste lado a lado, o painel ficou fora do enunciado e
-das opções, deixou o mouse passar para o Chromium, atualizou a opção destacada e
-sumiu ao desligar o overlay ou interromper o monitoramento. O overlay e a
+das opções, deixou o mouse passar para o Chromium e atualizou a opção destacada. O overlay e a
 integração com o Ollama foram executados em Linux/X11. O teste em Windows fica
 por confirmar.
+
+A validação do overlay permanente em Linux/X11 cobriu a janela principal
+minimizada, a saída do quiz e a interrupção do monitoramento. Com um Ollama real,
+o KaAuto listou dois modelos instalados, preservou a seleção após atualizar a
+lista e usou o modelo escolhido para responder ao simulador.

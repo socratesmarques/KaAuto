@@ -30,6 +30,11 @@ def test_overlay_shows_and_clears_detected_answer(monkeypatch):
     assert flags & Qt.WindowType.WindowTransparentForInput
     assert flags & Qt.WindowType.WindowDoesNotAcceptFocus
     overlay.set_enabled(True)
+    assert overlay.isVisible()
+    assert overlay.status.text() == "Monitoramento parado"
+    assert overlay.confidence.text() == "Confiança —"
+    overlay.set_monitoring(True)
+    assert overlay.isVisible() and "Procurando" in overlay.status.text()
     overlay.set_location(LocatedQuiz(layout, 1, 555))
     question = Question("Qual é a capital do Brasil?", ("Manaus", "Brasília"), 0.99)
     overlay.read(question)
@@ -38,10 +43,15 @@ def test_overlay_shows_and_clears_detected_answer(monkeypatch):
     assert overlay.options[1].text().endswith("Brasília")
     overlay.show_result(Result(question, Answer(1, 0.93), Timing(), "Modo manual"))
     assert overlay.options[1].property("chosen")
-    assert "93%" in overlay.status.text()
+    assert overlay.confidence.text() == "Confiança 93%"
     overlay.show_result(None)
     assert "Lendo" in overlay.prompt.text()
     assert overlay.options[1].isHidden()
+    assert overlay.confidence.text() == "Confiança —"
     overlay.set_location(None)
+    assert overlay.isVisible() and "Procurando" in overlay.status.text()
+    overlay.set_monitoring(False)
+    assert overlay.isVisible() and overlay.status.text() == "Monitoramento parado"
+    overlay.set_enabled(False)
     assert not overlay.isVisible()
     overlay.close()
